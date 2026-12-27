@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 from core.adapters.codex import CodexAdapter
+from core.models import ConversationDraft, Message
 
 SESSION_ID = "01a1e4c5-8aae-75b1-97c6-3f40be88a479"
 OTHER_ID = "01a1de98-459c-7203-8606-019055bb465d"
@@ -342,6 +345,97 @@ class CodexAdapterTest(unittest.TestCase):
         self.assertEqual(rows[0], existing)
         self.assertEqual(rows[-1]["id"], SESSION_ID)
         self.assertEqual(rows[-1]["thread_name"], "Νέος τίτλος")
+
+    def test_import_conversation_creates_native_rollout_and_index(self):
+        now = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
+        draft = ConversationDraft(
+            title="Copied από Claude",
+            project_path="/tmp/workspace",
+            created_at=now,
+            updated_at=now,
+            messages=(
+                Message("user", None, "γεια", False, {}),
+                Message("assistant", None, "έτοιμο [tool_call: shell]", True, {}),
+            ),
+            model="gpt-6-sol",
+        )
+        meta = self.adapter.import_conversation(draft)
+        self.assertEqual(meta.tool_id, "codex")
+        self.assertEqual(meta.title, "Copied από Claude")
+        self.assertEqual(meta.project_path, "/tmp/workspace")
+        self.assertEqual(meta.message_count, 2)
+        self.assertRegex(meta.primary_file.name, r"^rollout-2026-12-27T10-00-00-.*\.jsonl$")
+        self.assertEqual(
+            meta.primary_file.parent,
+            self.tmp / "sessions" / "2026" / "12" / "27",
+        )
+        convs = {c.session_id: c for c in self.adapter.list_conversations()}
+        self.assertIn(meta.session_id, convs)
+        self.assertEqual(convs[meta.session_id].title, "Copied από Claude")
+        messages = self.adapter.load_conversation(convs[meta.session_id])
+        self.assertEqual([m.role for m in messages], ["user", "assistant"])
+        self.assertEqual([m.text for m in messages], ["γεια", "έτοιμο [tool_call: shell]"])
+        index_path = self.tmp / "session_index.jsonl"
+        rows = [json.loads(line) for line in index_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(rows[-1]["id"], meta.session_id)
+        self.assertEqual(rows[-1]["thread_name"], "Copied από Claude")
+
+    def test_import_registers_thread_in_codex_state_db_when_present(self):
+        state_path = self.tmp / "state_5.sqlite"
+        conn = sqlite3.connect(state_path)
+        conn.executescript(
+            """
+            CREATE TABLE threads (
+                id TEXT PRIMARY KEY,
+                rollout_path TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                source TEXT NOT NULL,
+                model_provider TEXT NOT NULL,
+                cwd TEXT NOT NULL,
+                title TEXT NOT NULL,
+                sandbox_policy TEXT NOT NULL,
+                approval_mode TEXT NOT NULL,
+                cli_version TEXT NOT NULL DEFAULT '',
+                first_user_message TEXT NOT NULL DEFAULT '',
+                preview TEXT NOT NULL DEFAULT '',
+                history_mode TEXT NOT NULL DEFAULT 'legacy',
+                name TEXT,
+                model TEXT,
+                thread_source TEXT,
+                originator TEXT
+            );
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        now = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
+        draft = ConversationDraft(
+            title="Copied to Codex",
+            project_path="/tmp/workspace",
+            created_at=now,
+            updated_at=now,
+            messages=(Message("user", None, "πρώτο μήνυμα", False, {}),),
+            model="gpt-6-sol",
+        )
+        meta = self.adapter.import_conversation(draft)
+
+        conn = sqlite3.connect(state_path)
+        try:
+            row = conn.execute(
+                "SELECT rollout_path, cwd, title, name, preview, model, source FROM threads WHERE id = ?",
+                (meta.session_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], str(meta.primary_file))
+        self.assertEqual(row[1], "/tmp/workspace")
+        self.assertEqual(row[2], "πρώτο μήνυμα")
+        self.assertEqual(row[3], "Copied to Codex")
+        self.assertEqual(row[4], "πρώτο μήνυμα")
+        self.assertEqual(row[5], "gpt-6-sol")
 
 
 if __name__ == "__main__":

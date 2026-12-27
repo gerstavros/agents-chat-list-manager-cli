@@ -4,12 +4,22 @@ import json
 import logging
 import os
 import re
+import sqlite3
+import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
-from ..models import ConversationMeta, Message, derive_title_from_text, parse_iso8601
+from ..models import (
+    ConversationDraft,
+    ConversationMeta,
+    Message,
+    derive_title_from_text,
+    format_iso8601,
+    parse_iso8601,
+    to_utc,
+)
 from ..registry import register
 from .base import ToolAdapter
 
@@ -390,9 +400,12 @@ class CodexAdapter(ToolAdapter):
         real index files already contain repeated ids (one per rename), so a
         new row with a fresh `updated_at` is the native, append-only update.
         """
+        self._append_index_entry(meta.session_id, new_title)
+
+    def _append_index_entry(self, session_id: str, title: str) -> None:
         index_path = self.base_dir / INDEX_FILE_NAME
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
-        record = {"id": meta.session_id, "thread_name": new_title, "updated_at": now}
+        record = {"id": session_id, "thread_name": title, "updated_at": now}
         line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
         index_path.parent.mkdir(parents=True, exist_ok=True)
         needs_newline = False
@@ -406,3 +419,167 @@ class CodexAdapter(ToolAdapter):
             if needs_newline:
                 fh.write("\n")
             fh.write(line)
+
+    def supports_import(self) -> bool:
+        return True
+
+    def import_conversation(self, draft: ConversationDraft) -> ConversationMeta:
+        """Write a native codex rollout + session_index row (listable/resumable)."""
+        session_id = str(uuid.uuid4())
+        now = datetime.now(timezone.utc)
+        created = to_utc(draft.created_at) or now
+        updated = to_utc(draft.updated_at) or created
+        project = draft.project_path
+
+        day_dir = (
+            self._sessions_dir()
+            / created.strftime("%Y")
+            / created.strftime("%m")
+            / created.strftime("%d")
+        )
+        day_dir.mkdir(parents=True, exist_ok=True)
+        stamp = created.strftime("%Y-%m-%dT%H-%M-%S")
+        path = day_dir / f"{ROLLOUT_PREFIX}{stamp}-{session_id}.jsonl"
+
+        meta_payload = {
+            "id": session_id,
+            "session_id": session_id,
+            "timestamp": format_iso8601(created),
+            "cwd": project,
+            "originator": "codex-tui",
+            "cli_version": "0.172.0",
+            "source": "cli",
+            "thread_source": "user",
+            "model_provider": "openai",
+            "base_instructions": {"text": "You are Codex."},
+        }
+        if project:
+            meta_payload["runtime_workspace_roots"] = [project]
+
+        lines: list[str] = []
+
+        def add(record: dict) -> None:
+            lines.append(json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+
+        add({"timestamp": format_iso8601(created), "ordinal": 0, "type": "session_meta", "payload": meta_payload})
+
+        ordinal = 1
+        last_ts = created
+        for index, msg in enumerate(draft.messages):
+            ts = to_utc(msg.timestamp) or (created + timedelta(seconds=index + 1))
+            if ts > last_ts:
+                last_ts = ts
+            if msg.role == "user":
+                payload = {
+                    "type": "message",
+                    "id": f"msg_{uuid.uuid4()}",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": msg.text}],
+                }
+            else:
+                payload = {
+                    "type": "message",
+                    "id": f"msg_{uuid.uuid4()}",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [
+                        {"type": "output_text", "text": msg.text, "annotations": [], "logprobs": []}
+                    ],
+                    "phase": "final_answer",
+                }
+            add(
+                {
+                    "timestamp": format_iso8601(ts),
+                    "ordinal": ordinal,
+                    "type": "response_item",
+                    "payload": payload,
+                }
+            )
+            ordinal += 1
+
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self._append_index_entry(session_id, draft.title)
+
+        rolled = _parse_rollout(path)
+        meta = ConversationMeta(
+            tool_id=self.tool_id,
+            session_id=session_id,
+            title=draft.title,
+            project_path=rolled.cwd or project,
+            created_at=rolled.created_at or created,
+            updated_at=max(rolled.updated_at or updated, last_ts),
+            message_count=len(rolled.messages),
+            primary_file=path,
+            extra={"model": rolled.model},
+        )
+        first_user = next((m.text for m in draft.messages if m.role == "user" and m.text), "")
+        self._register_in_state_db(meta, first_user, draft.model)
+        return meta
+
+    def _register_in_state_db(
+        self, meta: ConversationMeta, first_user_text: str, model: str | None
+    ) -> None:
+        """Best-effort insert into Codex's SQLite thread index (`state_*.sqlite`).
+
+        Codex's newer app-server / resume picker reads thread metadata from this
+        database; the rollout + session_index remain the portable source of
+        truth (this app lists from them). Missing DB/older schema is fine.
+        """
+        versions: list[tuple[int, Path]] = []
+        for candidate in self.base_dir.glob("state_*.sqlite"):
+            match = re.match(r"^state_(\d+)\.sqlite$", candidate.name)
+            if match:
+                versions.append((int(match.group(1)), candidate))
+        if not versions:
+            return
+        db_path = max(versions)[1]
+        created = to_utc(meta.created_at) or datetime.now(timezone.utc)
+        updated = to_utc(meta.updated_at) or created
+        created_ms = int(created.timestamp() * 1000)
+        updated_ms = int(updated.timestamp() * 1000)
+        first_user = first_user_text or meta.title
+        values = {
+            "id": meta.session_id,
+            "rollout_path": str(meta.primary_file),
+            "created_at": int(created.timestamp()),
+            "updated_at": int(updated.timestamp()),
+            "created_at_ms": created_ms,
+            "updated_at_ms": updated_ms,
+            "recency_at": int(updated.timestamp()),
+            "recency_at_ms": updated_ms,
+            "source": "cli",
+            "model_provider": "openai",
+            "cwd": meta.project_path or "",
+            "title": first_user,
+            "sandbox_policy": '{"type":"read-only"}',
+            "approval_mode": "on-request",
+            "cli_version": "0.172.0",
+            "first_user_message": first_user,
+            "preview": first_user,
+            "history_mode": "legacy",
+            "name": meta.title,
+            "thread_source": "user",
+            "originator": "codex-tui",
+            "model": model,
+            "has_user_event": 1,
+            "archived": 0,
+        }
+        conn = None
+        try:
+            conn = sqlite3.connect(db_path, timeout=5)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(threads)")}
+            if not columns:
+                return
+            row = {k: v for k, v in values.items() if k in columns}
+            placeholders = ", ".join("?" for _ in row)
+            col_names = ", ".join(row)
+            with conn:
+                conn.execute(
+                    f"INSERT OR REPLACE INTO threads ({col_names}) VALUES ({placeholders})",
+                    tuple(row.values()),
+                )
+        except sqlite3.Error:
+            logger.warning("Could not register codex thread in state database %s", db_path)
+        finally:
+            if conn is not None:
+                conn.close()
