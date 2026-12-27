@@ -5,11 +5,11 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from core.adapters.zed import ZedAdapter, _decompress_zstd, has_zstd_decoder, has_zstd_encoder
-from core.models import ConversationMeta
+from core.models import ConversationDraft, ConversationMeta, Message
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -201,6 +201,66 @@ class ZedAdapterTest(unittest.TestCase):
         # the other thread is untouched
         other = next(c for c in self.adapter.list_conversations() if c.session_id == "thread-second")
         self.assertEqual(other.title, "Second Zed thread")
+
+    @unittest.skipUnless(
+        has_zstd_decoder() and has_zstd_encoder(),
+        "no zstd encoder/decoder (libzstd or zstd CLI) available",
+    )
+    def test_import_conversation_creates_native_thread(self):
+        created = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
+        t1 = datetime(2026, 12, 27, 10, 0, 1, tzinfo=timezone.utc)
+        t2 = datetime(2026, 12, 27, 10, 0, 2, tzinfo=timezone.utc)
+        draft = ConversationDraft(
+            title="Copied to Zed",
+            project_path="/tmp/import-zed-workspace",
+            created_at=created,
+            updated_at=t2,
+            messages=(
+                Message("user", t1, "γεια zed", False, {}),
+                Message("assistant", t2, "απάντηση zed [tool_call: terminal]", True, {}),
+            ),
+            model="nvidia/nemotron-3-super-120b-a12b:free",
+        )
+        meta = self.adapter.import_conversation(draft)
+        self.assertEqual(meta.tool_id, "zed")
+        self.assertEqual(meta.title, "Copied to Zed")
+        self.assertEqual(meta.project_path, "/tmp/import-zed-workspace")
+        self.assertEqual(meta.message_count, 2)
+        self.assertEqual(meta.primary_file, self.db_path)
+        convs = {c.session_id: c for c in self.adapter.list_conversations()}
+        self.assertIn(meta.session_id, convs)
+        loaded = self.adapter.load_conversation(convs[meta.session_id])
+        self.assertEqual([m.role for m in loaded], ["user", "assistant"])
+        self.assertEqual([m.text for m in loaded], ["γεια zed", "απάντηση zed [tool_call: terminal]"])
+        conn = sqlite3.connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT summary, folder_paths, data_type, data FROM threads WHERE id = ?",
+                (meta.session_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row[0], "Copied to Zed")
+        self.assertEqual(row[1], "/tmp/import-zed-workspace")
+        self.assertEqual(row[2], "zstd")
+        doc = json.loads(_decompress_zstd(row[3]))
+        self.assertEqual(doc["title"], "Copied to Zed")
+        self.assertEqual(doc["model"]["model"], "nvidia/nemotron-3-super-120b-a12b:free")
+        self.assertEqual(doc["messages"][0]["User"]["content"][0]["Text"], "γεια zed")
+        self.assertEqual(doc["messages"][1]["Agent"]["content"][0]["Text"], "απάντηση zed [tool_call: terminal]")
+        # existing threads remain untouched
+        ids = {c.session_id for c in self.adapter.list_conversations()}
+        self.assertTrue({"thread-sample", "thread-second"} <= ids)
+
+    def test_import_missing_database_raises_oserror(self):
+        empty_dir = Path(tempfile.mkdtemp())
+        try:
+            adapter = ZedAdapter(base_dir=empty_dir)
+            draft = ConversationDraft("t", "/tmp/p", None, None, ())
+            with self.assertRaises(FileNotFoundError):
+                adapter.import_conversation(draft)
+        finally:
+            shutil.rmtree(empty_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

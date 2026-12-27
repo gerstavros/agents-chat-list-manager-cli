@@ -9,11 +9,18 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-from ..models import ConversationMeta, Message, parse_iso8601
+from ..models import (
+    ConversationDraft,
+    ConversationMeta,
+    Message,
+    parse_iso8601,
+    to_utc,
+)
 from ..registry import register
 from .base import ToolAdapter
 
@@ -152,6 +159,11 @@ def has_zstd_decoder() -> bool:
 def has_zstd_encoder() -> bool:
     """Whether a zstd compressor is available (needed to rewrite thread blobs)."""
     return _load_libzstd() is not None or shutil.which("zstd") is not None
+
+
+def _format_zed_ts(dt: datetime) -> str:
+    aware = to_utc(dt) or datetime.now(timezone.utc)
+    return aware.strftime("%Y-%m-%dT%H:%M:%S.%f") + "000Z"
 
 
 def _parse_zed_ts(value: str | None) -> datetime | None:
@@ -451,3 +463,109 @@ class ZedAdapter(ToolAdapter):
         finally:
             if conn is not None:
                 conn.close()
+
+    def supports_import(self) -> bool:
+        return True
+
+    def import_conversation(self, draft: ConversationDraft) -> ConversationMeta:
+        """Insert a new zstd-compressed Zed agent thread row."""
+        db_path = self._db_path()
+        if not db_path.exists():
+            raise FileNotFoundError(f"zed threads database not found: {db_path}")
+        now = datetime.now(timezone.utc)
+        created = to_utc(draft.created_at) or now
+        updated = to_utc(draft.updated_at) or created
+        if updated < created:
+            updated = created
+
+        zed_messages = []
+        for msg in draft.messages:
+            if msg.role == "user":
+                zed_messages.append(
+                    {
+                        "User": {
+                            "id": str(uuid.uuid4()),
+                            "content": [{"Text": msg.text}],
+                        }
+                    }
+                )
+            else:
+                zed_messages.append(
+                    {
+                        "Agent": {
+                            "content": [{"Text": msg.text}],
+                            "tool_results": {},
+                            "reasoning_details": None,
+                        }
+                    }
+                )
+
+        doc = {
+            "title": draft.title,
+            "messages": zed_messages,
+            "updated_at": _format_zed_ts(updated),
+            "detailed_summary": None,
+            "initial_project_snapshot": {
+                "worktree_snapshots": [],
+                "timestamp": _format_zed_ts(created),
+            },
+            "cumulative_token_usage": {"input_tokens": 0, "output_tokens": 0},
+            "request_token_usage": {},
+            "model": {"provider": "openai", "model": draft.model or ""},
+            "profile": "write",
+            "subagent_context": {"parent_thread_id": None, "depth": 0},
+            "speed": None,
+            "thinking_enabled": False,
+            "thinking_effort": "medium",
+            "draft_prompt": None,
+            "ui_scroll_position": None,
+            "sandboxed_terminal_temp_dir": None,
+            "sandbox_grants": {
+                "write_paths": [],
+                "network_hosts": [],
+                "network_any_host": False,
+                "allow_fs_write_all": False,
+                "unsandboxed": False,
+                "sandbox_fallback": False,
+            },
+            "version": "0.3.0",
+        }
+        encoded = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        blob = _compress_zstd(encoded)
+        if blob is None:
+            raise OSError("no zstd encoder available (libzstd or zstd CLI required)")
+
+        thread_id = str(uuid.uuid4())
+        conn = None
+        try:
+            conn = sqlite3.connect(db_path, timeout=10)
+            with conn:
+                conn.execute(
+                    "INSERT INTO threads (id, summary, updated_at, data_type, data,"
+                    " parent_id, folder_paths, folder_paths_order, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        thread_id,
+                        draft.title,
+                        _format_zed_ts(updated),
+                        "zstd",
+                        blob,
+                        None,
+                        draft.project_path or None,
+                        "0",
+                        _format_zed_ts(created),
+                    ),
+                )
+        except sqlite3.Error as exc:
+            logger.warning("Could not update zed threads database %s", db_path)
+            raise OSError(str(exc)) from exc
+        finally:
+            if conn is not None:
+                conn.close()
+
+        meta = next(
+            (c for c in self.list_conversations() if c.session_id == thread_id), None
+        )
+        if meta is None:
+            raise OSError(f"zed did not list the imported thread {thread_id}")
+        return meta
