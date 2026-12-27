@@ -3,13 +3,22 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tempfile
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
-from ..models import ConversationMeta, Message, derive_title_from_text, parse_iso8601
+from ..models import (
+    ConversationDraft,
+    ConversationMeta,
+    Message,
+    derive_title_from_text,
+    format_iso8601,
+    parse_iso8601,
+    to_utc,
+)
 from ..registry import register
 from .base import ToolAdapter
 
@@ -239,3 +248,88 @@ class QwenCodeAdapter(ToolAdapter):
             encoding="utf-8",
         )
         os.replace(sidecar_tmp, sidecar)
+
+    def supports_import(self) -> bool:
+        return True
+
+    @staticmethod
+    def _encode_project_dir(cwd: str) -> str:
+        cleaned = cwd.rstrip("/\\") or cwd
+        return re.sub(r"[^A-Za-z0-9]", "-", cleaned)
+
+    def import_conversation(self, draft: ConversationDraft) -> ConversationMeta:
+        """Write a qwen-code session JSONL + title sidecar (listable/resumable)."""
+        session_id = str(uuid.uuid4())
+        cwd = draft.project_path.rstrip("/\\") or draft.project_path or str(Path.home())
+        now = datetime.now(timezone.utc)
+        created = to_utc(draft.created_at) or now
+        project_dir = self.base_dir / "projects" / self._encode_project_dir(cwd)
+        chats_dir = project_dir / "chats"
+        chats_dir.mkdir(parents=True, exist_ok=True)
+        path = chats_dir / f"{session_id}.jsonl"
+
+        version = "0.32.0"
+        lines: list[str] = []
+        last_uuid: str | None = None
+        for index, msg in enumerate(draft.messages):
+            ts = to_utc(msg.timestamp) or (created + timedelta(seconds=index + 1))
+            msg_uuid = str(uuid.uuid4())
+            record = {
+                "uuid": msg_uuid,
+                "parentUuid": last_uuid,
+                "sessionId": session_id,
+                "timestamp": format_iso8601(ts),
+                "type": "user" if msg.role == "user" else "assistant",
+                "cwd": cwd,
+                "version": version,
+            }
+            if msg.role == "user":
+                record["message"] = {
+                    "role": "user",
+                    "parts": [{"text": msg.text}],
+                }
+            else:
+                record["model"] = draft.model or "qwen3-coder-plus"
+                record["message"] = {
+                    "role": "model",
+                    "parts": [{"text": msg.text}],
+                }
+            lines.append(json.dumps(record, ensure_ascii=False))
+            last_uuid = msg_uuid
+
+        title_ts = format_iso8601(now)
+        title_record = {
+            "uuid": str(uuid.uuid4()),
+            "parentUuid": last_uuid,
+            "sessionId": session_id,
+            "timestamp": title_ts,
+            "type": "system",
+            "subtype": "custom_title",
+            "cwd": cwd,
+            "version": version,
+            "systemPayload": {"customTitle": draft.title, "titleSource": "manual"},
+        }
+        lines.append(json.dumps(title_record, ensure_ascii=False))
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        sidecar = path.with_name(path.stem + TITLE_SIDECAR_SUFFIX)
+        sidecar_tmp = sidecar.with_name(sidecar.name + ".tmp")
+        sidecar_tmp.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "displayName": draft.title,
+                    "source": "manual",
+                    "updatedAt": title_ts,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        os.replace(sidecar_tmp, sidecar)
+
+        meta = self._scan_file(path)
+        if meta is None:
+            raise OSError(f"could not create qwen-code session at {path}")
+        return meta

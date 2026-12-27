@@ -4,9 +4,11 @@ import json
 import shutil
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from core.adapters.qwen_code import QwenCodeAdapter
+from core.models import ConversationDraft, Message
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -101,6 +103,52 @@ class QwenCodeAdapterTest(unittest.TestCase):
         self.adapter.delete_conversation(meta)
         self.assertFalse(meta.primary_file.exists())
         self.assertFalse(sidecar.exists())
+
+    def test_import_conversation_creates_native_session_and_title_sidecar(self):
+        created = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
+        t1 = datetime(2026, 12, 27, 10, 0, 1, tzinfo=timezone.utc)
+        t2 = datetime(2026, 12, 27, 10, 0, 2, tzinfo=timezone.utc)
+        draft = ConversationDraft(
+            title="Copied to Qwen",
+            project_path="/tmp/import-qwen-workspace",
+            created_at=created,
+            updated_at=t2,
+            messages=(
+                Message("user", t1, "γεια qwen", False, {}),
+                Message("assistant", t2, "απάντηση [tool_call: read_file]", True, {}),
+            ),
+            model="qwen3-coder-plus",
+        )
+        meta = self.adapter.import_conversation(draft)
+        self.assertEqual(meta.tool_id, "qwen_code")
+        self.assertEqual(meta.title, "Copied to Qwen")
+        self.assertEqual(meta.project_path, "/tmp/import-qwen-workspace")
+        self.assertEqual(meta.message_count, 2)
+        self.assertEqual(
+            meta.primary_file.parent,
+            self.tmp / "projects" / "-tmp-import-qwen-workspace" / "chats",
+        )
+        self.assertEqual(meta.primary_file.name, f"{meta.session_id}.jsonl")
+        convs = {c.session_id: c for c in self.adapter.list_conversations()}
+        self.assertIn(meta.session_id, convs)
+        loaded = self.adapter.load_conversation(convs[meta.session_id])
+        self.assertEqual([m.role for m in loaded], ["user", "assistant"])
+        self.assertEqual([m.text for m in loaded], ["γεια qwen", "απάντηση [tool_call: read_file]"])
+        sidecar = meta.primary_file.with_name(meta.primary_file.stem + ".title.json")
+        self.assertTrue(sidecar.exists())
+        self.assertEqual(json.loads(sidecar.read_text(encoding="utf-8"))["displayName"], "Copied to Qwen")
+        records = [
+            json.loads(line)
+            for line in meta.primary_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        chat = [r for r in records if r.get("type") in ("user", "assistant")]
+        self.assertEqual(chat[0]["sessionId"], meta.session_id)
+        self.assertEqual(chat[0]["cwd"], "/tmp/import-qwen-workspace")
+        self.assertIsNone(chat[0]["parentUuid"])
+        self.assertEqual(chat[1]["parentUuid"], chat[0]["uuid"])
+        title_record = next(r for r in records if r.get("subtype") == "custom_title")
+        self.assertEqual(title_record["systemPayload"]["customTitle"], "Copied to Qwen")
 
 
 if __name__ == "__main__":
