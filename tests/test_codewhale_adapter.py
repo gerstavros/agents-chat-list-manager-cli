@@ -4,9 +4,11 @@ import json
 import shutil
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from core.adapters.codewhale_tui import CodewhaleTuiAdapter
+from core.models import ConversationDraft, Message
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -70,6 +72,35 @@ class CodewhaleTuiAdapterTest(unittest.TestCase):
         broken = next(c for c in self.adapter.list_conversations() if c.session_id == "broken-session")
         with self.assertRaises(OSError):
             self.adapter.rename_conversation(broken, "δεν γίνεται")
+
+    def test_import_conversation_creates_native_session(self):
+        now = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
+        draft = ConversationDraft(
+            title="Copied από Codex",
+            project_path="/tmp/workspace",
+            created_at=now,
+            updated_at=now,
+            messages=(
+                Message("user", now, "γεια", False, {}),
+                Message("assistant", now, "έτοιμο [tool_call: shell]", True, {}),
+            ),
+            model="gpt-6-sol",
+        )
+        meta = self.adapter.import_conversation(draft)
+        self.assertEqual(meta.tool_id, "codewhale_tui")
+        self.assertEqual(meta.title, "Copied από Codex")
+        self.assertEqual(meta.project_path, "/tmp/workspace")
+        self.assertEqual(meta.message_count, 2)
+        self.assertTrue(meta.primary_file.exists())
+        convs = {c.session_id: c for c in self.adapter.list_conversations()}
+        self.assertIn(meta.session_id, convs)
+        messages = self.adapter.load_conversation(convs[meta.session_id])
+        self.assertEqual([m.role for m in messages], ["user", "assistant"])
+        self.assertEqual([m.text for m in messages], ["γεια", "έτοιμο [tool_call: shell]"])
+        doc = json.loads(meta.primary_file.read_text(encoding="utf-8"))
+        self.assertEqual(doc["metadata"]["workspace"], "/tmp/workspace")
+        self.assertEqual(doc["metadata"]["model"], "gpt-6-sol")
+        self.assertEqual(doc["metadata"]["title"], "Copied από Codex")
 
 
 if __name__ == "__main__":

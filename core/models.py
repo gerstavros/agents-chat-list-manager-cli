@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -12,6 +12,22 @@ def parse_iso8601(value: str | None) -> datetime | None:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def to_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def format_iso8601(dt: datetime | None) -> str:
+    """Format a timestamp as UTC ISO-8601 with milliseconds and a Z suffix."""
+    if dt is None:
+        dt = datetime.now(timezone.utc)
+    dt = to_utc(dt)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
 def derive_title_from_text(text: str, max_len: int = 60) -> str:

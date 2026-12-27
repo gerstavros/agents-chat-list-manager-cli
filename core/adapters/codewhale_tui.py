@@ -5,10 +5,12 @@ import logging
 import os
 import shutil
 import tempfile
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-from ..models import ConversationMeta, Message, parse_iso8601
+from ..models import ConversationDraft, ConversationMeta, Message, format_iso8601, parse_iso8601
 from ..registry import register
 from ._content_blocks import flatten_anthropic_content
 from .base import ToolAdapter
@@ -126,3 +128,57 @@ class CodewhaleTuiAdapter(ToolAdapter):
             except OSError:
                 pass
             raise
+
+    def supports_import(self) -> bool:
+        return True
+
+    def import_conversation(self, draft: ConversationDraft) -> ConversationMeta:
+        """Write a new session JSON that codewhale itself can list and resume."""
+        session_id = str(uuid.uuid4())
+        sessions_dir = self.base_dir / "sessions"
+        sessions_dir.mkdir(parents=True, exist_ok=True)
+        path = sessions_dir / f"{session_id}.json"
+
+        now = datetime.now(timezone.utc)
+        created = draft.created_at or now
+        updated = draft.updated_at or created
+        messages = [
+            {
+                "role": msg.role or "user",
+                "content": [{"type": "text", "text": msg.text}],
+            }
+            for msg in draft.messages
+        ]
+        doc = {
+            "schema_version": 1,
+            "metadata": {
+                "id": session_id,
+                "title": draft.title,
+                "created_at": format_iso8601(created),
+                "updated_at": format_iso8601(updated),
+                "message_count": len(messages),
+                "total_tokens": 0,
+                "model": draft.model or "unknown",
+                "model_provider": "",
+                "workspace": draft.project_path,
+                "mode": "agent",
+            },
+            "messages": messages,
+        }
+        fd, tmp_name = tempfile.mkstemp(prefix=".import-", dir=str(sessions_dir))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, ensure_ascii=False, indent=2)
+                fh.write("\n")
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+        meta = self._scan_file(path)
+        if meta is None:
+            raise OSError(f"could not create codewhale session at {path}")
+        return meta
