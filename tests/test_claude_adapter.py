@@ -4,9 +4,11 @@ import json
 import shutil
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from core.adapters.claude_code import ClaudeCodeAdapter
+from core.models import ConversationDraft, Message
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -90,6 +92,48 @@ class ClaudeCodeAdapterTest(unittest.TestCase):
         updated = next(iter(self.adapter.list_conversations()))
         self.assertEqual(updated.title, "Χωρίς newline")
         self.assertEqual(updated.message_count, meta.message_count)
+
+    def test_import_conversation_creates_native_claude_session(self):
+        created = datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc)
+        t1 = datetime(2026, 12, 27, 10, 0, 1, tzinfo=timezone.utc)
+        t2 = datetime(2026, 12, 27, 10, 0, 2, tzinfo=timezone.utc)
+        draft = ConversationDraft(
+            title="Copied to Claude",
+            project_path="/tmp/import-workspace",
+            created_at=created,
+            updated_at=t2,
+            messages=(
+                Message("user", t1, "γεια από codex", False, {}),
+                Message("assistant", t2, "απάντηση [tool_call: shell]", True, {}),
+            ),
+            model="claude-sonnet-4-6",
+        )
+        meta = self.adapter.import_conversation(draft)
+        self.assertEqual(meta.tool_id, "claude_code")
+        self.assertEqual(meta.title, "Copied to Claude")
+        self.assertEqual(meta.project_path, "/tmp/import-workspace")
+        self.assertEqual(meta.message_count, 2)
+        self.assertEqual(
+            meta.primary_file.parent,
+            self.tmp / "projects" / "-tmp-import-workspace",
+        )
+        self.assertEqual(meta.primary_file.name, f"{meta.session_id}.jsonl")
+        convs = {c.session_id: c for c in self.adapter.list_conversations()}
+        self.assertIn(meta.session_id, convs)
+        loaded = self.adapter.load_conversation(convs[meta.session_id])
+        self.assertEqual([m.role for m in loaded], ["user", "assistant"])
+        self.assertEqual([m.text for m in loaded], ["γεια από codex", "απάντηση [tool_call: shell]"])
+        records = [
+            json.loads(line)
+            for line in meta.primary_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        chat = [r for r in records if r.get("type") in ("user", "assistant")]
+        self.assertEqual(chat[0]["sessionId"], meta.session_id)
+        self.assertEqual(chat[0]["cwd"], "/tmp/import-workspace")
+        self.assertIsNone(chat[0]["parentUuid"])
+        self.assertEqual(chat[1]["parentUuid"], chat[0]["uuid"])
+        self.assertEqual(chat[1]["cwd"], "/tmp/import-workspace")
 
 
 if __name__ == "__main__":

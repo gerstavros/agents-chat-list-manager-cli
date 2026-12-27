@@ -2,10 +2,21 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
-from ..models import ConversationMeta, Message, derive_title_from_text, parse_iso8601
+from ..models import (
+    ConversationDraft,
+    ConversationMeta,
+    Message,
+    derive_title_from_text,
+    format_iso8601,
+    parse_iso8601,
+    to_utc,
+)
 from ..registry import register
 from ._content_blocks import flatten_anthropic_content
 from .base import ToolAdapter
@@ -160,3 +171,87 @@ class ClaudeCodeAdapter(ToolAdapter):
                 if fh.read(1) != b"\n":
                     fh.write(b"\n")
             fh.write((record + "\n").encode("utf-8"))
+
+    def supports_import(self) -> bool:
+        return True
+
+    @staticmethod
+    def _encode_project_dir(cwd: str) -> str:
+        cleaned = cwd.rstrip("/\\") or cwd
+        return re.sub(r"[^A-Za-z0-9]", "-", cleaned)
+
+    def import_conversation(self, draft: ConversationDraft) -> ConversationMeta:
+        """Write a Claude Code session JSONL that `--resume` and the app can read."""
+        session_id = str(uuid.uuid4())
+        cwd = draft.project_path.rstrip("/\\") or draft.project_path or str(Path.home())
+        now = datetime.now(timezone.utc)
+        created = to_utc(draft.created_at) or now
+        project_dir = self.base_dir / "projects" / self._encode_project_dir(cwd)
+        project_dir.mkdir(parents=True, exist_ok=True)
+        path = project_dir / f"{session_id}.jsonl"
+
+        version = "2.1.358"
+        model = draft.model or "claude-sonnet-4-6"
+        lines: list[str] = []
+
+        def add(record: dict) -> None:
+            lines.append(json.dumps(record, ensure_ascii=False))
+
+        add({"type": "mode", "mode": "normal", "sessionId": session_id})
+        add({"type": "permission-mode", "permissionMode": "default", "sessionId": session_id})
+
+        last_uuid: str | None = None
+        for index, msg in enumerate(draft.messages):
+            ts = to_utc(msg.timestamp) or (created + timedelta(seconds=index + 1))
+            msg_uuid = str(uuid.uuid4())
+            ts_str = format_iso8601(ts)
+            if msg.role == "user":
+                record = {
+                    "parentUuid": last_uuid,
+                    "isSidechain": False,
+                    "promptId": str(uuid.uuid4()),
+                    "type": "user",
+                    "message": {"role": "user", "content": msg.text},
+                    "uuid": msg_uuid,
+                    "timestamp": ts_str,
+                    "promptSource": "typed",
+                    "userType": "external",
+                    "entrypoint": "cli",
+                    "cwd": cwd,
+                    "sessionId": session_id,
+                    "version": version,
+                }
+            else:
+                record = {
+                    "parentUuid": last_uuid,
+                    "isSidechain": False,
+                    "message": {
+                        "model": model,
+                        "id": "msg_" + uuid.uuid4().hex,
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": msg.text}],
+                        "stop_reason": "end_turn",
+                        "stop_sequence": None,
+                        "usage": {"input_tokens": 0, "output_tokens": 0},
+                    },
+                    "requestId": "req_" + uuid.uuid4().hex,
+                    "type": "assistant",
+                    "uuid": msg_uuid,
+                    "timestamp": ts_str,
+                    "userType": "external",
+                    "entrypoint": "cli",
+                    "cwd": cwd,
+                    "sessionId": session_id,
+                    "version": version,
+                }
+            add(record)
+            last_uuid = msg_uuid
+
+        add({"type": "custom-title", "customTitle": draft.title, "sessionId": session_id})
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        meta = self._scan_file(path)
+        if meta is None:
+            raise OSError(f"could not create Claude Code session at {path}")
+        return meta
