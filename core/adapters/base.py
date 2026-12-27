@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Iterator
 
-from ..models import ConversationMeta, Message
+from ..models import ConversationDraft, ConversationMeta, Message
 
 
 class ToolAdapter(ABC):
@@ -45,5 +45,17 @@ class ToolAdapter(ABC):
 
         Adapters override this when possible; the default keeps a future
         read-only adapter usable by returning supports_rename() == False.
+        """
+        raise NotImplementedError
+
+    def supports_import(self) -> bool:
+        """Whether this tool can accept a conversation created from another tool."""
+        return False
+
+    def import_conversation(self, draft: ConversationDraft) -> ConversationMeta:
+        """Create a new native conversation in this tool from a draft.
+
+        Must write a conversation the owning tool itself can list/resume (not
+        only this app) and return its freshly scanned metadata.
         """
         raise NotImplementedError

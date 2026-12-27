@@ -46,3 +46,15 @@ class Message:
     text: str
     has_tool_call: bool
     raw: dict
+
+
+@dataclass(frozen=True)
+class ConversationDraft:
+    """Tool-agnostic transcript handed to an adapter's importer."""
+
+    title: str
+    project_path: str
+    created_at: datetime | None
+    updated_at: datetime | None
+    messages: tuple[Message, ...]
+    model: str | None = None
