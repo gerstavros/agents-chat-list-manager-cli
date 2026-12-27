@@ -142,5 +142,10 @@ the GUI project's adapter tests but imports from `core/` instead of `app/`,
 so this repo can be developed and tested independently.
 
 If you change `core/`, run this suite. Note that `core/` is still a
-hand-maintained copy of the GUI's `app/` — keep both code trees and both
-test suites in sync by hand.
+hand-maintained copy of the GUI's `app/` (the GUI tree is the source of truth).
+`tests/test_tree_sync.py` guards this automatically whenever the GUI repo is
+checked out next to this one: it asserts the shared source files are
+byte-identical and the test suites match apart from the `app.`/`core.` import
+prefix (it skips itself in a standalone clone). Run `./sync-shared.sh` from the
+parent `agents-chat-manager/` directory to copy GUI changes into `core/` and
+`tests/` and verify both suites.
