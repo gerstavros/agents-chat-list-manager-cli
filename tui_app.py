@@ -99,7 +99,7 @@ class TuiApp:
             self.stdscr.refresh()
             return
 
-        title = " chatlistctl — j/k or arrows: move  Enter: view  n: rename  d: delete  /: search  t: tool  e: export  r: refresh  q: quit "
+        title = " chatlistctl — j/k or arrows: move  Enter: view  n: rename  c: copy  d: delete  /: search  t: tool  e: export  r: refresh  q: quit "
         _safe_addstr(self.stdscr, 0, 0, title.ljust(max_x), curses.color_pair(2) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD)
 
         header = f"{'TOOL':<13} {'UPDATED':<17} {'MSGS':>5}  {'TITLE':<30} PROJECT"
@@ -153,6 +153,8 @@ class TuiApp:
             self._view_selected()
         elif key == ord("n"):
             self._rename_selected()
+        elif key == ord("c"):
+            self._copy_selected()
         elif key in (ord("d"), curses.KEY_DC):
             self._delete_selected()
         elif key == ord("/"):
@@ -229,6 +231,38 @@ class TuiApp:
             self.set_status(f"Rename failed: {exc}")
             return
         self.set_status(f"Renamed: {new_title[:40]}")
+        self.reload()
+
+    def _copy_selected(self) -> None:
+        conv = self._current()
+        if conv is None:
+            return
+        targets = [t for t in self.tool_ids if t != conv.tool_id]
+        if not targets:
+            self.set_status("No other agent available.")
+            return
+        target = self._read_line(prompt=f"Copy to ({'/'.join(targets)}): ")
+        if target is None:
+            self.set_status("Copy cancelled.")
+            return
+        target = target.strip()
+        if target not in targets:
+            self.set_status(f"Unknown target: {target}")
+            return
+        title = self._read_line(prompt="Title: ", initial=conv.title)
+        if title is None:
+            self.set_status("Copy cancelled.")
+            return
+        title = title.strip()
+        if not title:
+            self.set_status("Copy cancelled.")
+            return
+        try:
+            created = self.service.convert(conv, target, title=title)
+        except (OSError, ValueError) as exc:
+            self.set_status(f"Copy failed: {exc}")
+            return
+        self.set_status(f"Copied to {target}: {created.title[:40]}")
         self.reload()
 
     def _delete_selected(self) -> None:
