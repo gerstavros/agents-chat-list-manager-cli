@@ -184,6 +184,18 @@ def cmd_rename(args, service: ConversationService) -> int:
     return 0
 
 
+def cmd_convert(args, service: ConversationService) -> int:
+    meta = resolve_conversation(service, args.id)
+    try:
+        created = service.convert(meta, args.to, title=args.title)
+    except (OSError, ValueError) as exc:
+        print(f"error: could not copy: {exc}", file=sys.stderr)
+        return 1
+    print(f"copied {meta.iid} -> {created.iid} ({created.title})")
+    print(f"workspace: {created.project_path}")
+    return 0
+
+
 def cmd_paths(args, service: ConversationService, config: AppConfig) -> int:
     for adapter in service.adapters():
         override = config.path_overrides.get(adapter.tool_id)
@@ -263,6 +275,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_rename.add_argument("new_title", help="new conversation title")
     add_override_args(p_rename)
 
+    p_convert = sub.add_parser(
+        "convert",
+        help="copy a conversation to another agent (preserves workspace folder)",
+        aliases=["copy"],
+    )
+    p_convert.add_argument("id", help="session id, id prefix, or tool_id:session_id")
+    p_convert.add_argument(
+        "--to",
+        required=True,
+        choices=[c.tool_id for c in get_adapter_classes()],
+        help="target agent/tool id",
+    )
+    p_convert.add_argument("--title", help="optional title override (default: keep source title)")
+    add_override_args(p_convert)
+
     p_paths = sub.add_parser("paths", help="show detected/overridden storage paths per tool")
     add_override_args(p_paths)
 
@@ -320,6 +347,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_delete(args, service)
     if args.command == "rename":
         return cmd_rename(args, service)
+    if args.command in ("convert", "copy"):
+        return cmd_convert(args, service)
     if args.command == "paths":
         return cmd_paths(args, service, config)
     if args.command == "browse":
