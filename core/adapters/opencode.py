@@ -1,15 +1,24 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import secrets
 import sqlite3
+import string
 import sys
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-from ..models import ConversationMeta, Message
+from ..models import (
+    ConversationDraft,
+    ConversationMeta,
+    Message,
+    to_utc,
+)
 from ..registry import register
 from .base import ToolAdapter
 
@@ -178,6 +187,19 @@ class OpenCodeAdapter(ToolAdapter):
     def _tables(conn: sqlite3.Connection) -> set[str]:
         rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
         return {row[0] for row in rows}
+
+    @staticmethod
+    def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+        return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+    @staticmethod
+    def _insert_row(conn: sqlite3.Connection, table: str, values: dict) -> None:
+        columns = OpenCodeAdapter._columns(conn, table)
+        row = {k: v for k, v in values.items() if k in columns}
+        if not row:
+            return
+        sql = f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})"
+        conn.execute(sql, tuple(row.values()))
 
     def list_conversations(self) -> Iterator[ConversationMeta]:
         db_path = self._db_path()
@@ -432,6 +454,254 @@ class OpenCodeAdapter(ToolAdapter):
         finally:
             if conn is not None:
                 conn.close()
+
+    def supports_import(self) -> bool:
+        return True
+
+    @staticmethod
+    def _new_id(prefix: str) -> str:
+        alphabet = string.ascii_letters + string.digits
+        return prefix + "".join(secrets.choice(alphabet) for _ in range(26))
+
+    @staticmethod
+    def _ms(dt: datetime | None, fallback_ms: int) -> int:
+        dt = to_utc(dt)
+        if dt is None:
+            return fallback_ms
+        return int(dt.timestamp() * 1000)
+
+    def _project_id(self, conn: sqlite3.Connection, worktree: str, now_ms: int) -> str:
+        if "project" not in self._tables(conn):
+            return (
+                "global"
+                if worktree == "/"
+                else hashlib.sha1(worktree.encode("utf-8")).hexdigest()
+            )
+        columns = self._columns(conn, "project")
+        if "worktree" in columns:
+            order = " ORDER BY time_updated DESC" if "time_updated" in columns else ""
+            row = conn.execute(
+                f"SELECT id FROM project WHERE worktree = ?{order} LIMIT 1", (worktree,)
+            ).fetchone()
+            if row is not None:
+                return row[0]
+        project_id = (
+            "global"
+            if worktree == "/"
+            else hashlib.sha1(f"{worktree}:{uuid.uuid4()}".encode("utf-8")).hexdigest()
+        )
+        self._insert_row(
+            conn,
+            "project",
+            {
+                "id": project_id,
+                "worktree": worktree,
+                "time_created": now_ms,
+                "time_updated": now_ms,
+                "sandboxes": "[]",
+            },
+        )
+        return project_id
+
+    def import_conversation(self, draft: ConversationDraft) -> ConversationMeta:
+        """Insert a conversation into opencode.db (v2 session tables, plus v1 if present)."""
+        db_path = self._db_path()
+        if not db_path.exists():
+            raise FileNotFoundError(f"opencode database not found: {db_path}")
+        now = datetime.now(timezone.utc)
+        created = to_utc(draft.created_at) or now
+        updated = to_utc(draft.updated_at) or created
+        if updated < created:
+            updated = created
+        created_ms = int(created.timestamp() * 1000)
+        updated_ms = max(created_ms, int(updated.timestamp() * 1000))
+
+        session_id = self._new_id("ses_")
+        slug = "copied-" + uuid.uuid4().hex[:6]
+        directory = draft.project_path
+        worktree = draft.project_path or "/"
+        agent = "build"
+
+        conn = None
+        try:
+            conn = sqlite3.connect(db_path, timeout=10)
+            with conn:
+                conn.execute("PRAGMA foreign_keys = ON")
+                tables = self._tables(conn)
+                use_v2 = _V2_SESSION_TABLE in tables and _V2_MESSAGE_TABLE in tables
+                use_v1 = "session" in tables and "message" in tables
+                if not use_v2 and not use_v1:
+                    raise OSError(f"no opencode session tables in {db_path}")
+                version_row = None
+                if use_v2 and "version" in self._columns(conn, _V2_SESSION_TABLE):
+                    version_row = conn.execute(
+                        f"SELECT version FROM {_V2_SESSION_TABLE} WHERE version IS NOT NULL LIMIT 1"
+                    ).fetchone()
+                if version_row is None and use_v1 and "version" in self._columns(conn, "session"):
+                    version_row = conn.execute(
+                        "SELECT version FROM session WHERE version IS NOT NULL LIMIT 1"
+                    ).fetchone()
+                version = version_row[0] if version_row else "2.5.1"
+
+                model_obj: dict | None = None
+                model_raw = None
+                if use_v2 and "model" in self._columns(conn, _V2_SESSION_TABLE):
+                    row = conn.execute(
+                        f"SELECT model FROM {_V2_SESSION_TABLE}"
+                        " WHERE model IS NOT NULL AND model != '' ORDER BY time_updated DESC LIMIT 1"
+                    ).fetchone()
+                    if row:
+                        model_raw = row[0]
+                if model_raw is None and use_v1 and "model" in self._columns(conn, "session"):
+                    row = conn.execute(
+                        "SELECT model FROM session"
+                        " WHERE model IS NOT NULL AND model != '' ORDER BY time_updated DESC LIMIT 1"
+                    ).fetchone()
+                    if row:
+                        model_raw = row[0]
+                if model_raw:
+                    try:
+                        parsed = json.loads(model_raw)
+                        if isinstance(parsed, dict) and parsed.get("id"):
+                            model_obj = parsed
+                    except (TypeError, json.JSONDecodeError):
+                        model_obj = None
+                if model_obj is None:
+                    model_obj = {
+                        "id": draft.model or "unknown",
+                        "providerID": "opencode",
+                        "variant": "default",
+                    }
+                model_json = json.dumps(model_obj, ensure_ascii=False, separators=(",", ":"))
+
+                project_id = self._project_id(conn, worktree, now_ms=updated_ms)
+
+                if use_v2:
+                    self._insert_row(
+                        conn,
+                        _V2_SESSION_TABLE,
+                        {
+                            "id": session_id,
+                            "project_id": project_id,
+                            "slug": slug,
+                            "directory": directory,
+                            "path": "",
+                            "title": draft.title,
+                            "version": version,
+                            "agent": agent,
+                            "model": model_json,
+                            "time_created": created_ms,
+                            "time_updated": updated_ms,
+                        },
+                    )
+                    seq = 0
+                    for index, msg in enumerate(draft.messages):
+                        seq += 1
+                        ts = self._ms(msg.timestamp, created_ms + index * 1000)
+                        message_id = self._new_id("msg_")
+                        if msg.role == "user":
+                            row_type = "user"
+                            data = {
+                                "time": {"created": ts},
+                                "text": msg.text,
+                                "files": [],
+                                "agents": [],
+                            }
+                        elif msg.role == "system":
+                            row_type = "system"
+                            data = {"time": {"created": ts}, "text": msg.text}
+                        else:
+                            row_type = "assistant"
+                            data = {
+                                "time": {"created": ts, "completed": ts},
+                                "agent": agent,
+                                "model": model_obj,
+                                "content": [{"type": "text", "text": msg.text}],
+                            }
+                        self._insert_row(
+                            conn,
+                            _V2_MESSAGE_TABLE,
+                            {
+                                "id": message_id,
+                                "session_id": session_id,
+                                "type": row_type,
+                                "seq": seq,
+                                "time_created": ts,
+                                "time_updated": ts,
+                                "data": json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+                            },
+                        )
+
+                if use_v1:
+                    self._insert_row(
+                        conn,
+                        "session",
+                        {
+                            "id": session_id,
+                            "project_id": project_id,
+                            "slug": slug,
+                            "directory": directory,
+                            "path": "",
+                            "title": draft.title,
+                            "version": version,
+                            "agent": agent,
+                            "model": model_json,
+                            "time_created": created_ms,
+                            "time_updated": updated_ms,
+                        },
+                    )
+                    has_part = "part" in tables
+                    for index, msg in enumerate(draft.messages):
+                        ts = self._ms(msg.timestamp, created_ms + index * 1000)
+                        message_id = self._new_id("msg_")
+                        role = "user" if msg.role == "user" else (
+                            "system" if msg.role == "system" else "assistant"
+                        )
+                        self._insert_row(
+                            conn,
+                            "message",
+                            {
+                                "id": message_id,
+                                "session_id": session_id,
+                                "time_created": ts,
+                                "time_updated": ts,
+                                "data": json.dumps(
+                                    {"role": role, "time": {"created": ts}},
+                                    ensure_ascii=False,
+                                    separators=(",", ":"),
+                                ),
+                            },
+                        )
+                        if has_part:
+                            self._insert_row(
+                                conn,
+                                "part",
+                                {
+                                    "id": self._new_id("prt_"),
+                                    "message_id": message_id,
+                                    "session_id": session_id,
+                                    "time_created": ts,
+                                    "time_updated": ts,
+                                    "data": json.dumps(
+                                        {"type": "text", "text": msg.text},
+                                        ensure_ascii=False,
+                                        separators=(",", ":"),
+                                    ),
+                                },
+                            )
+        except sqlite3.Error as exc:
+            logger.warning("Could not update opencode database %s", db_path)
+            raise OSError(str(exc)) from exc
+        finally:
+            if conn is not None:
+                conn.close()
+
+        meta = next(
+            (c for c in self.list_conversations() if c.session_id == session_id), None
+        )
+        if meta is None:
+            raise OSError(f"opencode did not list the imported session {session_id}")
+        return meta
 
 
 def _model_id(model_raw: object) -> str | None:

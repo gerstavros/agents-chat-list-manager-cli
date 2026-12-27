@@ -5,13 +5,22 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from core.adapters.opencode import OpenCodeAdapter
-from core.models import ConversationMeta
+from core.models import ConversationDraft, ConversationMeta, Message
 
 SCHEMA = """
+CREATE TABLE project (
+    id TEXT PRIMARY KEY,
+    worktree TEXT NOT NULL,
+    vcs TEXT,
+    name TEXT,
+    time_created INTEGER NOT NULL,
+    time_updated INTEGER NOT NULL,
+    sandboxes TEXT NOT NULL
+);
 CREATE TABLE session (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -237,6 +246,51 @@ class OpenCodeAdapterTest(unittest.TestCase):
         finally:
             shutil.rmtree(empty_dir, ignore_errors=True)
 
+    def test_import_conversation_creates_v1_session_rows(self):
+        draft = ConversationDraft(
+            title="Copied to opencode",
+            project_path="/tmp/imported-project",
+            created_at=datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc),
+            updated_at=datetime(2026, 12, 27, 10, 5, tzinfo=timezone.utc),
+            messages=(
+                Message("user", None, "γεια", False, {}),
+                Message("assistant", None, "έτοιμο [tool_call: bash]", True, {}),
+            ),
+            model="big-pickle",
+        )
+        meta = self.adapter.import_conversation(draft)
+        self.assertEqual(meta.tool_id, "opencode")
+        self.assertEqual(meta.title, "Copied to opencode")
+        self.assertEqual(meta.project_path, "/tmp/imported-project")
+        self.assertEqual(meta.message_count, 2)
+        self.assertEqual(meta.extra.get("schema"), "v1")
+        convs = {c.session_id: c for c in self.adapter.list_conversations()}
+        self.assertIn(meta.session_id, convs)
+        messages = self.adapter.load_conversation(convs[meta.session_id])
+        self.assertEqual([m.role for m in messages], ["user", "assistant"])
+        self.assertEqual([m.text for m in messages], ["γεια", "έτοιμο [tool_call: bash]"])
+        conn = sqlite3.connect(self.tmp / "opencode.db")
+        try:
+            session_row = conn.execute(
+                "SELECT title, project_id, time_created, time_updated FROM session WHERE id = ?",
+                (meta.session_id,),
+            ).fetchone()
+            message_count = conn.execute(
+                "SELECT COUNT(*) FROM message WHERE session_id = ?", (meta.session_id,)
+            ).fetchone()[0]
+            part_count = conn.execute(
+                "SELECT COUNT(*) FROM part WHERE session_id = ?", (meta.session_id,)
+            ).fetchone()[0]
+            project_row = conn.execute(
+                "SELECT id FROM project WHERE worktree = ?", ("/tmp/imported-project",)
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(session_row[0], "Copied to opencode")
+        self.assertEqual(session_row[1], project_row[0])
+        self.assertEqual(message_count, 2)
+        self.assertEqual(part_count, 2)
+
 
 # ---------------------------------------------------------------------------
 # opencode 2.x schema
@@ -248,6 +302,15 @@ class OpenCodeAdapterTest(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 SCHEMA_V2 = """
+CREATE TABLE project (
+    id TEXT PRIMARY KEY,
+    worktree TEXT NOT NULL,
+    vcs TEXT,
+    name TEXT,
+    time_created INTEGER NOT NULL,
+    time_updated INTEGER NOT NULL,
+    sandboxes TEXT NOT NULL
+);
 CREATE TABLE session (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -461,6 +524,59 @@ class OpenCodeV2AdapterTest(unittest.TestCase):
         self.adapter.rename_conversation(legacy, "legacy renamed")
         again = next(c for c in self.adapter.list_conversations() if c.session_id == "ses_legacy_only")
         self.assertEqual(again.title, "legacy renamed")
+
+    def test_import_conversation_creates_v2_session_rows(self):
+        draft = ConversationDraft(
+            title="Copied to opencode v2",
+            project_path="/tmp/imported-v2-project",
+            created_at=datetime(2026, 12, 27, 10, 0, tzinfo=timezone.utc),
+            updated_at=datetime(2026, 12, 27, 10, 5, tzinfo=timezone.utc),
+            messages=(
+                Message("user", None, "γεια v2", False, {}),
+                Message("assistant", None, "απάντηση v2", True, {}),
+            ),
+        )
+        meta = self.adapter.import_conversation(draft)
+        self.assertEqual(meta.project_path, "/tmp/imported-v2-project")
+        self.assertEqual(meta.message_count, 2)
+        self.assertEqual(meta.extra.get("schema"), "v2")
+        convs = {c.session_id: c for c in self.adapter.list_conversations()}
+        self.assertIn(meta.session_id, convs)
+        messages = self.adapter.load_conversation(convs[meta.session_id])
+        self.assertEqual([m.role for m in messages], ["user", "assistant"])
+        self.assertEqual([m.text for m in messages], ["γεια v2", "απάντηση v2"])
+        conn = sqlite3.connect(self.tmp / "opencode.db")
+        try:
+            v2_row = conn.execute(
+                "SELECT title, project_id FROM session_v2 WHERE id = ?", (meta.session_id,)
+            ).fetchone()
+            v1_row = conn.execute(
+                "SELECT title, project_id FROM session WHERE id = ?", (meta.session_id,)
+            ).fetchone()
+            msg_rows = conn.execute(
+                "SELECT type, seq FROM session_message WHERE session_id = ? ORDER BY seq",
+                (meta.session_id,),
+            ).fetchall()
+            project_row = conn.execute(
+                "SELECT id FROM project WHERE worktree = ?", ("/tmp/imported-v2-project",)
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(v2_row[0], "Copied to opencode v2")
+        self.assertEqual(v1_row[0], "Copied to opencode v2")
+        self.assertEqual(v2_row[1], project_row[0])
+        self.assertEqual(v1_row[1], project_row[0])
+        self.assertEqual(msg_rows, [("user", 1), ("assistant", 2)])
+
+    def test_import_missing_database_raises_oserror(self):
+        empty_dir = Path(tempfile.mkdtemp())
+        try:
+            adapter = OpenCodeAdapter(base_dir=empty_dir)
+            draft = ConversationDraft("t", "/tmp/p", None, None, ())
+            with self.assertRaises(FileNotFoundError):
+                adapter.import_conversation(draft)
+        finally:
+            shutil.rmtree(empty_dir, ignore_errors=True)
 
     def test_session_in_both_tables_is_listed_once(self):
         ids = [c.session_id for c in self.adapter.list_conversations()]
