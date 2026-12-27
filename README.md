@@ -30,6 +30,7 @@ chatlistctl list [--tool ID] [--search TEXT] [--days N] [--sort updated|title|me
 chatlistctl show <id> [--raw] [--tail N]
 chatlistctl export <id> -o out.md [--format markdown|text]
 chatlistctl rename <id> "New title"
+chatlistctl convert <id> --to <tool_id> [--title "New title"]
 chatlistctl delete <id> [-y]
 chatlistctl paths
 chatlistctl config set-path <tool_id> <path>
@@ -47,6 +48,7 @@ dependency), for browsing over SSH without memorizing session IDs:
 | `PgUp`/`PgDn`, `Home`/`End` | jump by page / to start / to end |
 | `Enter` | view the selected conversation's transcript |
 | `n` | rename the selected conversation (prompts for a new title) |
+| `c` | copy the selected conversation to another agent (preserves workspace) |
 | `d` | delete the selected conversation (asks `[y/N]` first) |
 | `/` | search by title/project substring |
 | `t` | cycle the tool filter (All → claude_code → codewhale_tui → codex → opencode → qwen_code → zed → All) |
@@ -92,6 +94,10 @@ scp server:/tmp/session.md .
 
 # Rename a session (writes the title where the owning tool stores it)
 chatlistctl rename a47fcaa7 "Investigate the crash on boot"
+
+# Copy a session to another agent (native storage, workspace folder preserved)
+chatlistctl convert a47fcaa7 --to opencode
+chatlistctl convert a47fcaa7 --to claude_code --title "Migrated session"
 
 # Clean up an old session non-interactively (e.g. in a cron/script)
 chatlistctl delete a47fcaa7 --yes
