@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import sqlite3
 import tempfile
@@ -7,7 +8,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from core.adapters.zed import ZedAdapter, has_zstd_decoder
+from core.adapters.zed import ZedAdapter, _decompress_zstd, has_zstd_decoder, has_zstd_encoder
 from core.models import ConversationMeta
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -169,6 +170,37 @@ class ZedAdapterTest(unittest.TestCase):
         count = conn.execute("SELECT COUNT(*) FROM threads WHERE id = ?", ("thread-second",)).fetchone()[0]
         conn.close()
         self.assertEqual(count, 0)
+
+    @unittest.skipUnless(
+        has_zstd_decoder() and has_zstd_encoder(),
+        "no zstd encoder/decoder (libzstd or zstd CLI) available",
+    )
+    def test_rename_updates_summary_and_blob_title(self):
+        meta = next(c for c in self.adapter.list_conversations() if c.session_id == "thread-sample")
+        self.adapter.rename_conversation(meta, "Νέο όνομα Zed")
+        updated = next(c for c in self.adapter.list_conversations() if c.session_id == "thread-sample")
+        self.assertEqual(updated.title, "Νέο όνομα Zed")
+        self.assertEqual(updated.message_count, meta.message_count)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            summary, blob = conn.execute(
+                "SELECT summary, data FROM threads WHERE id = ?", ("thread-sample",)
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(summary, "Νέο όνομα Zed")
+        doc = json.loads(_decompress_zstd(blob))
+        self.assertEqual(doc.get("title"), "Νέο όνομα Zed")
+        # the raw message list (including the non-dict "Resume" marker) is preserved
+        self.assertEqual(len(doc.get("messages", [])), 5)
+        self.assertIn("Resume", doc.get("messages", []))
+        # transcript still loads after the blob was rewritten
+        messages = self.adapter.load_conversation(updated)
+        self.assertEqual(len(messages), 4)
+        self.assertEqual(messages[0].text, "hello zed, look at this project")
+        # the other thread is untouched
+        other = next(c for c in self.adapter.list_conversations() if c.session_id == "thread-second")
+        self.assertEqual(other.title, "Second Zed thread")
 
 
 if __name__ == "__main__":

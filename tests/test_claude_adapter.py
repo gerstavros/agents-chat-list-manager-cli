@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
 import unittest
@@ -69,6 +70,26 @@ class ClaudeCodeAdapterTest(unittest.TestCase):
         # No ai-title/custom-title, and every "user" line is CLI scaffolding
         # (caveat/command-name/local-command-stdout) rather than typed text.
         self.assertEqual(meta.title, "(untitled)")
+
+    def test_rename_appends_custom_title_record_and_updates_listing(self):
+        meta = next(iter(self.adapter.list_conversations()))
+        self.adapter.rename_conversation(meta, "Νέο όνομα Claude")
+        updated = next(iter(self.adapter.list_conversations()))
+        self.assertEqual(updated.title, "Νέο όνομα Claude")
+        self.assertEqual(updated.message_count, meta.message_count)
+        last = json.loads(meta.primary_file.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(
+            last,
+            {"type": "custom-title", "customTitle": "Νέο όνομα Claude", "sessionId": meta.session_id},
+        )
+
+    def test_rename_handles_file_without_trailing_newline(self):
+        meta = next(iter(self.adapter.list_conversations()))
+        meta.primary_file.write_bytes(meta.primary_file.read_bytes().rstrip(b"\n"))
+        self.adapter.rename_conversation(meta, "Χωρίς newline")
+        updated = next(iter(self.adapter.list_conversations()))
+        self.assertEqual(updated.title, "Χωρίς newline")
+        self.assertEqual(updated.message_count, meta.message_count)
 
 
 if __name__ == "__main__":

@@ -314,6 +314,35 @@ class CodexAdapterTest(unittest.TestCase):
         with mock.patch.dict("os.environ", {"CODEX_HOME": "/custom/codex-home"}):
             self.assertEqual(CodexAdapter.default_base_dir(), Path("/custom/codex-home"))
 
+    def test_rename_appends_index_row_and_updates_listing(self):
+        meta = next(iter(self.adapter.list_conversations()))
+        self.adapter.rename_conversation(meta, "Νέο όνομα Codex")
+        updated = next(iter(self.adapter.list_conversations()))
+        self.assertEqual(updated.title, "Νέο όνομα Codex")
+        self.assertEqual(updated.message_count, meta.message_count)
+        index_path = self.tmp / "session_index.jsonl"
+        rows = [json.loads(line) for line in index_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(rows[-1]["id"], SESSION_ID)
+        self.assertEqual(rows[-1]["thread_name"], "Νέο όνομα Codex")
+        self.assertIn("updated_at", rows[-1])
+
+        # renaming again supersedes the previous row (latest index row wins)
+        self.adapter.rename_conversation(updated, "Δεύτερο όνομα")
+        again = next(iter(self.adapter.list_conversations()))
+        self.assertEqual(again.title, "Δεύτερο όνομα")
+
+    def test_rename_preserves_existing_index_rows_and_handles_missing_newline(self):
+        index_path = self.tmp / "session_index.jsonl"
+        existing = {"id": OTHER_ID, "thread_name": "Old thread", "updated_at": "2026-01-01T00:00:00Z"}
+        # deliberately no trailing newline: rename must not glue rows together
+        index_path.write_text(json.dumps(existing), encoding="utf-8")
+        meta = next(iter(self.adapter.list_conversations()))
+        self.adapter.rename_conversation(meta, "Νέος τίτλος")
+        rows = [json.loads(line) for line in index_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(rows[0], existing)
+        self.assertEqual(rows[-1]["id"], SESSION_ID)
+        self.assertEqual(rows[-1]["thread_name"], "Νέος τίτλος")
+
 
 if __name__ == "__main__":
     unittest.main()

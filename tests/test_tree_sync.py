@@ -2,7 +2,7 @@
 
 The CLI repo carries a hand-maintained duplicate of the GUI's shared logic
 (app/*.py, app/adapters/*.py) and of its test suite (tests/*.py with the
-`app.` imports rewritten to `core.`). This test runs only when the sibling
+`core.` imports rewritten to `core.`). This test runs only when the sibling
 checkout is present next to this repo (the normal layout under
 agents-chat-manager/): it fails on any divergence in shared source files,
 tests, or fixtures. Standalone clones of either repo skip it.

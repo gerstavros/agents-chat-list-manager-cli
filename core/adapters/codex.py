@@ -5,7 +5,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -382,3 +382,27 @@ class CodexAdapter(ToolAdapter):
             meta.primary_file.unlink()
         except FileNotFoundError:
             return
+
+    def rename_conversation(self, meta: ConversationMeta, new_title: str) -> None:
+        """Append a renamed row to `session_index.jsonl` (latest row wins).
+
+        Codex's own title lives in session_index.jsonl keyed by session id;
+        real index files already contain repeated ids (one per rename), so a
+        new row with a fresh `updated_at` is the native, append-only update.
+        """
+        index_path = self.base_dir / INDEX_FILE_NAME
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+        record = {"id": meta.session_id, "thread_name": new_title, "updated_at": now}
+        line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+        index_path.parent.mkdir(parents=True, exist_ok=True)
+        needs_newline = False
+        if index_path.exists():
+            with index_path.open("rb") as fh:
+                fh.seek(0, 2)
+                if fh.tell() > 0:
+                    fh.seek(-1, 2)
+                    needs_newline = fh.read(1) != b"\n"
+        with index_path.open("a", encoding="utf-8") as fh:
+            if needs_newline:
+                fh.write("\n")
+            fh.write(line)

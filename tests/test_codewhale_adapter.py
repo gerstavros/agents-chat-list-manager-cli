@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
 import unittest
@@ -53,6 +54,22 @@ class CodewhaleTuiAdapterTest(unittest.TestCase):
         self.assertFalse(meta.primary_file.exists())
         for sidecar in meta.sidecar_paths:
             self.assertFalse(sidecar.exists())
+
+    def test_rename_updates_metadata_title_and_keeps_messages(self):
+        meta = next(iter(self.adapter.list_conversations()))
+        self.adapter.rename_conversation(meta, "Νέο όνομα codewhale")
+        updated = next(iter(self.adapter.list_conversations()))
+        self.assertEqual(updated.title, "Νέο όνομα codewhale")
+        self.assertEqual(updated.message_count, meta.message_count)
+        doc = json.loads(meta.primary_file.read_text(encoding="utf-8"))
+        self.assertEqual(doc["metadata"]["title"], "Νέο όνομα codewhale")
+        self.assertEqual(len(doc.get("messages", [])), 2)
+
+    def test_rename_on_corrupt_file_raises_oserror(self):
+        shutil.copy(FIXTURES / "codewhale_corrupt.json", self.tmp / "sessions" / "broken-session.json")
+        broken = next(c for c in self.adapter.list_conversations() if c.session_id == "broken-session")
+        with self.assertRaises(OSError):
+            self.adapter.rename_conversation(broken, "δεν γίνεται")
 
 
 if __name__ == "__main__":

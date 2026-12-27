@@ -35,3 +35,15 @@ class ToolAdapter(ABC):
     @abstractmethod
     def delete_conversation(self, meta: ConversationMeta) -> None:
         ...
+
+    def supports_rename(self) -> bool:
+        """Whether this tool's storage has a native/durable title to rewrite."""
+        return True
+
+    def rename_conversation(self, meta: ConversationMeta, new_title: str) -> None:
+        """Set the conversation's display title in the tool's own storage.
+
+        Adapters override this when possible; the default keeps a future
+        read-only adapter usable by returning supports_rename() == False.
+        """
+        raise NotImplementedError

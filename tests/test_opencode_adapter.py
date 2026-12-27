@@ -212,6 +212,31 @@ class OpenCodeAdapterTest(unittest.TestCase):
         self.assertEqual(message_count, 0)
         self.assertEqual(part_count, 0)
 
+    def test_rename_updates_session_title_in_place(self):
+        meta = next(iter(self.adapter.list_conversations()))
+        self.adapter.rename_conversation(meta, "Νέο όνομα opencode")
+        updated = next(iter(self.adapter.list_conversations()))
+        self.assertEqual(updated.title, "Νέο όνομα opencode")
+        self.assertEqual(updated.message_count, meta.message_count)
+        self.assertEqual(updated.session_id, meta.session_id)
+        conn = sqlite3.connect(self.tmp / "opencode.db")
+        try:
+            title = conn.execute(
+                "SELECT title FROM session WHERE id = ?", (meta.session_id,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(title, "Νέο όνομα opencode")
+
+    def test_rename_missing_database_raises_oserror(self):
+        empty_dir = Path(tempfile.mkdtemp())
+        try:
+            adapter = OpenCodeAdapter(base_dir=empty_dir)
+            with self.assertRaises(FileNotFoundError):
+                adapter.rename_conversation(_make_meta(empty_dir / "opencode.db"), "x")
+        finally:
+            shutil.rmtree(empty_dir, ignore_errors=True)
+
 
 # ---------------------------------------------------------------------------
 # opencode 2.x schema
@@ -415,6 +440,27 @@ class OpenCodeV2AdapterTest(unittest.TestCase):
         self.assertEqual(meta.extra.get("model"), "deepseek-v4.1-flash-free")
         self.assertEqual(meta.extra.get("schema"), "v2")
         self.assertEqual(meta.message_count, 3)  # user + assistant + system (idle skipped)
+
+    def test_rename_updates_both_v1_and_v2_rows(self):
+        meta = next(c for c in self.adapter.list_conversations() if c.session_id == "ses_v2_migrated")
+        self.adapter.rename_conversation(meta, "Νέο v2 όνομα")
+        updated = next(c for c in self.adapter.list_conversations() if c.session_id == "ses_v2_migrated")
+        self.assertEqual(updated.title, "Νέο v2 όνομα")
+        self.assertEqual(updated.message_count, meta.message_count)
+        conn = sqlite3.connect(self.tmp / "opencode.db")
+        try:
+            v1_title = conn.execute("SELECT title FROM session WHERE id = ?", ("ses_v2_migrated",)).fetchone()[0]
+            v2_title = conn.execute("SELECT title FROM session_v2 WHERE id = ?", ("ses_v2_migrated",)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(v1_title, "Νέο v2 όνομα")
+        self.assertEqual(v2_title, "Νέο v2 όνομα")
+
+    def test_rename_legacy_only_session(self):
+        legacy = next(c for c in self.adapter.list_conversations() if c.session_id == "ses_legacy_only")
+        self.adapter.rename_conversation(legacy, "legacy renamed")
+        again = next(c for c in self.adapter.list_conversations() if c.session_id == "ses_legacy_only")
+        self.assertEqual(again.title, "legacy renamed")
 
     def test_session_in_both_tables_is_listed_once(self):
         ids = [c.session_id for c in self.adapter.list_conversations()]

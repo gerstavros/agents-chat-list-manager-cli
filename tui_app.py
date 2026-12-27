@@ -99,7 +99,7 @@ class TuiApp:
             self.stdscr.refresh()
             return
 
-        title = " chatlistctl — j/k or arrows: move  Enter: view  d: delete  /: search  t: tool  e: export  r: refresh  q: quit "
+        title = " chatlistctl — j/k or arrows: move  Enter: view  n: rename  d: delete  /: search  t: tool  e: export  r: refresh  q: quit "
         _safe_addstr(self.stdscr, 0, 0, title.ljust(max_x), curses.color_pair(2) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD)
 
         header = f"{'TOOL':<13} {'UPDATED':<17} {'MSGS':>5}  {'TITLE':<30} PROJECT"
@@ -151,6 +151,8 @@ class TuiApp:
             self.selected = max(0, len(self.filtered) - 1)
         elif key in (curses.KEY_ENTER, 10, 13):
             self._view_selected()
+        elif key == ord("n"):
+            self._rename_selected()
         elif key in (ord("d"), curses.KEY_DC):
             self._delete_selected()
         elif key == ord("/"):
@@ -205,6 +207,29 @@ class TuiApp:
                     buf.append(chr(ch))
         finally:
             curses.curs_set(0)
+
+    def _rename_selected(self) -> None:
+        conv = self._current()
+        if conv is None:
+            return
+        if not self.service.supports_rename(conv):
+            self.set_status(f"Rename not supported for {conv.tool_id}.")
+            return
+        new_title = self._read_line(prompt="Rename: ", initial=conv.title)
+        if new_title is None:
+            self.set_status("Rename cancelled.")
+            return
+        new_title = new_title.strip()
+        if not new_title or new_title == conv.title:
+            self.set_status("Rename cancelled.")
+            return
+        try:
+            self.service.rename(conv, new_title)
+        except (OSError, ValueError) as exc:
+            self.set_status(f"Rename failed: {exc}")
+            return
+        self.set_status(f"Renamed: {new_title[:40]}")
+        self.reload()
 
     def _delete_selected(self) -> None:
         conv = self._current()

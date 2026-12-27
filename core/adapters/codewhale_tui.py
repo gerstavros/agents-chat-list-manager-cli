@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Iterator
 
@@ -100,3 +101,28 @@ class CodewhaleTuiAdapter(ToolAdapter):
                 shutil.rmtree(sidecar, ignore_errors=True)
             else:
                 sidecar.unlink(missing_ok=True)
+
+    def rename_conversation(self, meta: ConversationMeta, new_title: str) -> None:
+        """Rewrite `metadata.title` in the session JSON (codewhale's own title)."""
+        path = meta.primary_file
+        try:
+            with path.open("r", encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except json.JSONDecodeError as exc:
+            raise OSError(f"unreadable session file: {path}") from exc
+        if not isinstance(doc, dict) or not isinstance(doc.get("metadata"), dict):
+            raise OSError(f"session file has no metadata: {path}")
+        doc["metadata"]["title"] = new_title
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix=".rename-", dir=str(path.parent))
+        try:
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, ensure_ascii=False, indent=2)
+                fh.write("\n")
+            os.chmod(tmp_name, path.stat().st_mode)
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise

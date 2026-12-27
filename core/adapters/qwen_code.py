@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import tempfile
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -12,6 +14,22 @@ from ..registry import register
 from .base import ToolAdapter
 
 logger = logging.getLogger(__name__)
+
+# qwen-code appends a `type=system, subtype=custom_title` record to the
+# transcript on rename and mirrors it to this sidecar for fast listing.
+TITLE_SIDECAR_SUFFIX = ".title.json"
+
+
+def _read_title_sidecar(session_path: Path) -> str | None:
+    sidecar = session_path.with_name(session_path.stem + TITLE_SIDECAR_SUFFIX)
+    try:
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get("source") == "prompt":
+        return None
+    display = data.get("displayName")
+    return display.strip() if isinstance(display, str) and display.strip() else None
 
 
 def _flatten_parts(parts) -> tuple[str, bool]:
@@ -67,6 +85,7 @@ class QwenCodeAdapter(ToolAdapter):
         first_ts = last_ts = None
         cwd = None
         first_user_text = None
+        custom_title = None
         try:
             with path.open("r", encoding="utf-8") as fh:
                 for line in fh:
@@ -78,6 +97,13 @@ class QwenCodeAdapter(ToolAdapter):
                     except json.JSONDecodeError:
                         continue
                     obj_type = obj.get("type")
+                    if obj_type == "system" and obj.get("subtype") == "custom_title":
+                        payload = obj.get("systemPayload")
+                        if isinstance(payload, dict):
+                            title_value = payload.get("customTitle")
+                            if isinstance(title_value, str) and title_value.strip():
+                                custom_title = title_value.strip()
+                        continue
                     if obj_type not in ("user", "assistant"):
                         continue
                     count += 1
@@ -97,10 +123,13 @@ class QwenCodeAdapter(ToolAdapter):
         if count == 0:
             return None
 
+        # Same precedence as qwen-code: latest custom_title record in the
+        # transcript, then the title sidecar, then the first user prompt.
+        title = custom_title or _read_title_sidecar(path) or derive_title_from_text(first_user_text or "")
         return ConversationMeta(
             tool_id=self.tool_id,
             session_id=path.stem,
-            title=derive_title_from_text(first_user_text or ""),
+            title=title,
             project_path=cwd or str(path.parent.parent),
             created_at=first_ts,
             updated_at=last_ts,
@@ -141,3 +170,72 @@ class QwenCodeAdapter(ToolAdapter):
 
     def delete_conversation(self, meta: ConversationMeta) -> None:
         meta.primary_file.unlink(missing_ok=True)
+        meta.primary_file.with_name(
+            meta.primary_file.stem + TITLE_SIDECAR_SUFFIX
+        ).unlink(missing_ok=True)
+
+    def rename_conversation(self, meta: ConversationMeta, new_title: str) -> None:
+        """Append a `custom_title` record and mirror it to the `.title.json` sidecar.
+
+        Matches qwen-code's own SessionService.renameSession: the transcript
+        record (latest wins) is authoritative, the sidecar lets qwen's session
+        list show the title without re-reading the whole JSONL.
+        """
+        path = meta.primary_file
+        records: list[dict] = []
+        with path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict):
+                    records.append(obj)
+
+        head = records[0] if records else {}
+        parent_uuid = None
+        for obj in reversed(records):
+            candidate = obj.get("uuid")
+            if isinstance(candidate, str) and candidate:
+                parent_uuid = candidate
+                break
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        record = {
+            "uuid": str(uuid.uuid4()),
+            "parentUuid": parent_uuid,
+            "sessionId": meta.session_id,
+            "timestamp": now,
+            "type": "system",
+            "subtype": "custom_title",
+            "cwd": head.get("cwd", ""),
+            "version": head.get("version"),
+            "systemPayload": {"customTitle": new_title, "titleSource": "manual"},
+        }
+        line_bytes = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+        with path.open("r+b") as fh:
+            fh.seek(0, 2)
+            if fh.tell() > 0:
+                fh.seek(-1, 2)
+                if fh.read(1) != b"\n":
+                    fh.write(b"\n")
+            fh.write(line_bytes)
+
+        sidecar = path.with_name(path.stem + TITLE_SIDECAR_SUFFIX)
+        sidecar_tmp = sidecar.with_name(sidecar.name + ".tmp")
+        sidecar_tmp.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "displayName": new_title,
+                    "source": "manual",
+                    "updatedAt": now,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        os.replace(sidecar_tmp, sidecar)

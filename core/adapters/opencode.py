@@ -397,6 +397,42 @@ class OpenCodeAdapter(ToolAdapter):
             if conn is not None:
                 conn.close()
 
+    def rename_conversation(self, meta: ConversationMeta, new_title: str) -> None:
+        """Update `title` in whichever session table(s) hold this session.
+
+        A migrated 2.x session lives in both `session` and `session_v2`, so
+        both rows are updated in one transaction to keep them consistent.
+        """
+        db_path = self._db_path()
+        if not db_path.exists():
+            raise FileNotFoundError(db_path)
+        conn = None
+        try:
+            conn = sqlite3.connect(db_path)
+            with conn:
+                tables = self._tables(conn)
+                updated = 0
+                if _V2_SESSION_TABLE in tables:
+                    cur = conn.execute(
+                        f"UPDATE {_V2_SESSION_TABLE} SET title = ? WHERE id = ?",
+                        (new_title, meta.session_id),
+                    )
+                    updated += cur.rowcount
+                if "session" in tables:
+                    cur = conn.execute(
+                        "UPDATE session SET title = ? WHERE id = ?",
+                        (new_title, meta.session_id),
+                    )
+                    updated += cur.rowcount
+            if updated == 0:
+                raise OSError(f"session not found: {meta.session_id}")
+        except sqlite3.Error as exc:
+            logger.warning("Could not update opencode database %s", db_path)
+            raise OSError(str(exc)) from exc
+        finally:
+            if conn is not None:
+                conn.close()
+
 
 def _model_id(model_raw: object) -> str | None:
     """opencode stores the model as a JSON object in a text column."""

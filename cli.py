@@ -173,6 +173,17 @@ def cmd_delete(args, service: ConversationService) -> int:
     return 0
 
 
+def cmd_rename(args, service: ConversationService) -> int:
+    meta = resolve_conversation(service, args.id)
+    try:
+        updated = service.rename(meta, args.new_title)
+    except (OSError, ValueError) as exc:
+        print(f"error: could not rename: {exc}", file=sys.stderr)
+        return 1
+    print(f"renamed {updated.iid}: {meta.title} -> {updated.title}")
+    return 0
+
+
 def cmd_paths(args, service: ConversationService, config: AppConfig) -> int:
     for adapter in service.adapters():
         override = config.path_overrides.get(adapter.tool_id)
@@ -247,10 +258,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_delete.add_argument("-y", "--yes", action="store_true", help="skip confirmation prompt")
     add_override_args(p_delete)
 
+    p_rename = sub.add_parser("rename", help="rename (set the title of) a conversation")
+    p_rename.add_argument("id", help="session id, id prefix, or tool_id:session_id")
+    p_rename.add_argument("new_title", help="new conversation title")
+    add_override_args(p_rename)
+
     p_paths = sub.add_parser("paths", help="show detected/overridden storage paths per tool")
     add_override_args(p_paths)
 
-    p_browse = sub.add_parser("browse", help="interactive TUI: arrows to move, Enter to view, d to delete, / to search")
+    p_browse = sub.add_parser("browse", help="interactive TUI: arrows to move, Enter to view, n to rename, d to delete, / to search")
     add_override_args(p_browse)
 
     p_config = sub.add_parser("config", help="manage persisted path overrides")
@@ -302,6 +318,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_export(args, service)
     if args.command == "delete":
         return cmd_delete(args, service)
+    if args.command == "rename":
+        return cmd_rename(args, service)
     if args.command == "paths":
         return cmd_paths(args, service, config)
     if args.command == "browse":

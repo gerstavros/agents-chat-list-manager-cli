@@ -5,6 +5,7 @@ import ctypes.util
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -96,10 +97,61 @@ def _decompress_zstd(data: bytes) -> bytes | None:
     return out
 
 
+def _compress_libzstd(data: bytes) -> bytes | None:
+    lib = _load_libzstd()
+    if lib is None:
+        return None
+    try:
+        src = ctypes.c_char_p(data)
+        lib.ZSTD_compressBound.restype = ctypes.c_size_t
+        lib.ZSTD_compressBound.argtypes = [ctypes.c_size_t]
+        bound = lib.ZSTD_compressBound(len(data))
+        out = ctypes.create_string_buffer(bound)
+        lib.ZSTD_compress.restype = ctypes.c_size_t
+        lib.ZSTD_compress.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_int,
+        ]
+        res = lib.ZSTD_compress(out, bound, src, len(data), 3)
+        lib.ZSTD_isError.restype = ctypes.c_uint
+        lib.ZSTD_isError.argtypes = [ctypes.c_size_t]
+        if lib.ZSTD_isError(res):
+            return None
+        return out.raw[:res]
+    except (OSError, ValueError):
+        return None
+
+
+def _compress_zstd_cli(data: bytes) -> bytes | None:
+    try:
+        proc = subprocess.run(["zstd", "-q", "-c"], input=data, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def _compress_zstd(data: bytes) -> bytes | None:
+    """Best-effort zstd compression with no third-party Python packages."""
+    out = _compress_libzstd(data)
+    if out is None:
+        out = _compress_zstd_cli(data)
+    return out
+
+
 def has_zstd_decoder() -> bool:
     """Whether a zstd decoder is available (used by tests to skip transcript
     assertions on machines with neither libzstd nor the zstd CLI)."""
     return _load_libzstd() is not None or _decompress_zstd_cli(b"") is not None
+
+
+def has_zstd_encoder() -> bool:
+    """Whether a zstd compressor is available (needed to rewrite thread blobs)."""
+    return _load_libzstd() is not None or shutil.which("zstd") is not None
 
 
 def _parse_zed_ts(value: str | None) -> datetime | None:
@@ -339,6 +391,63 @@ class ZedAdapter(ToolAdapter):
                 conn.execute("DELETE FROM threads WHERE id = ?", (meta.session_id,))
         except sqlite3.Error:
             logger.warning("Could not update zed threads database %s", db_path)
+        finally:
+            if conn is not None:
+                conn.close()
+
+    def rename_conversation(self, meta: ConversationMeta, new_title: str) -> None:
+        """Update the `summary` column and the title inside the zstd data blob.
+
+        Zed keeps the title in both places; the blob is decompressed, its JSON
+        `title` changed, and recompressed with the same zero-dependency zstd
+        helpers. If the blob can't be decoded/re-encoded on this machine the
+        summary column is still updated (best effort, logged).
+        """
+        db_path = self._db_path()
+        if not db_path.exists():
+            raise FileNotFoundError(db_path)
+        conn = None
+        try:
+            conn = sqlite3.connect(db_path)
+            with conn:
+                row = conn.execute(
+                    "SELECT data_type, data FROM threads WHERE id = ?", (meta.session_id,)
+                ).fetchone()
+                if row is None:
+                    raise OSError(f"zed thread not found: {meta.session_id}")
+                data_type, blob = row
+                new_blob = blob
+                if data_type == "zstd":
+                    raw = _decompress_zstd(blob)
+                    doc = None
+                    if raw is not None:
+                        try:
+                            doc = json.loads(raw)
+                        except json.JSONDecodeError:
+                            doc = None
+                    if isinstance(doc, dict):
+                        doc["title"] = new_title
+                        encoded = json.dumps(
+                            doc, ensure_ascii=False, separators=(",", ":")
+                        ).encode("utf-8")
+                        compressed = _compress_zstd(encoded)
+                        if compressed is not None:
+                            new_blob = compressed
+                        else:
+                            logger.warning(
+                                "No zstd encoder for %s; updated zed summary only", meta.session_id
+                            )
+                    else:
+                        logger.warning(
+                            "Could not decode zed thread %s; updated summary only", meta.session_id
+                        )
+                conn.execute(
+                    "UPDATE threads SET summary = ?, data = ? WHERE id = ?",
+                    (new_title, new_blob, meta.session_id),
+                )
+        except sqlite3.Error as exc:
+            logger.warning("Could not update zed threads database %s", db_path)
+            raise OSError(str(exc)) from exc
         finally:
             if conn is not None:
                 conn.close()

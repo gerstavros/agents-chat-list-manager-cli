@@ -142,3 +142,21 @@ class ClaudeCodeAdapter(ToolAdapter):
 
     def delete_conversation(self, meta: ConversationMeta) -> None:
         meta.primary_file.unlink(missing_ok=True)
+
+    def rename_conversation(self, meta: ConversationMeta, new_title: str) -> None:
+        """Append a `custom-title` record, exactly like `/rename` in Claude Code.
+
+        The transcript is an append-only JSONL log; `_scan_file` (and Claude
+        Code itself) treats the latest `custom-title` line as the display name.
+        """
+        record = json.dumps(
+            {"type": "custom-title", "customTitle": new_title, "sessionId": meta.session_id},
+            ensure_ascii=False,
+        )
+        with meta.primary_file.open("r+b") as fh:
+            fh.seek(0, 2)
+            if fh.tell() > 0:
+                fh.seek(-1, 2)
+                if fh.read(1) != b"\n":
+                    fh.write(b"\n")
+            fh.write((record + "\n").encode("utf-8"))

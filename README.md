@@ -29,6 +29,7 @@ chatlistctl browse          # interactive TUI
 chatlistctl list [--tool ID] [--search TEXT] [--days N] [--sort updated|title|messages|tool] [--asc] [--json]
 chatlistctl show <id> [--raw] [--tail N]
 chatlistctl export <id> -o out.md [--format markdown|text]
+chatlistctl rename <id> "New title"
 chatlistctl delete <id> [-y]
 chatlistctl paths
 chatlistctl config set-path <tool_id> <path>
@@ -45,6 +46,7 @@ dependency), for browsing over SSH without memorizing session IDs:
 | `↑`/`↓` or `j`/`k` | move selection |
 | `PgUp`/`PgDn`, `Home`/`End` | jump by page / to start / to end |
 | `Enter` | view the selected conversation's transcript |
+| `n` | rename the selected conversation (prompts for a new title) |
 | `d` | delete the selected conversation (asks `[y/N]` first) |
 | `/` | search by title/project substring |
 | `t` | cycle the tool filter (All → claude_code → codewhale_tui → codex → opencode → qwen_code → zed → All) |
@@ -87,6 +89,9 @@ chatlistctl show a47fcaa7 --tail 20
 # Export and pull it back locally
 chatlistctl export a47fcaa7 -o /tmp/session.md
 scp server:/tmp/session.md .
+
+# Rename a session (writes the title where the owning tool stores it)
+chatlistctl rename a47fcaa7 "Investigate the crash on boot"
 
 # Clean up an old session non-interactively (e.g. in a cron/script)
 chatlistctl delete a47fcaa7 --yes
