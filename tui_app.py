@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from core.export import export_conversation
+from core.launcher import open_conversation
 from core.models import ConversationMeta, Message
 from core.service import ConversationService
 
@@ -99,7 +100,7 @@ class TuiApp:
             self.stdscr.refresh()
             return
 
-        title = " chatlistctl — j/k or arrows: move  Enter: view  n: rename  c: copy  d: delete  /: search  t: tool  e: export  r: refresh  q: quit "
+        title = " chatlistctl — j/k or arrows: move  Enter: view  o: open  n: rename  c: copy  d: delete  /: search  t: tool  e: export  r: refresh  q: quit "
         _safe_addstr(self.stdscr, 0, 0, title.ljust(max_x), curses.color_pair(2) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD)
 
         header = f"{'TOOL':<13} {'UPDATED':<17} {'MSGS':>5}  {'TITLE':<30} PROJECT"
@@ -151,6 +152,8 @@ class TuiApp:
             self.selected = max(0, len(self.filtered) - 1)
         elif key in (curses.KEY_ENTER, 10, 13):
             self._view_selected()
+        elif key == ord("o"):
+            self._open_selected()
         elif key == ord("n"):
             self._rename_selected()
         elif key == ord("c"):
@@ -209,6 +212,17 @@ class TuiApp:
                     buf.append(chr(ch))
         finally:
             curses.curs_set(0)
+
+    def _open_selected(self) -> None:
+        conv = self._current()
+        if conv is None:
+            return
+        try:
+            open_conversation(conv)
+        except (OSError, ValueError) as exc:
+            self.set_status(f"Open failed: {exc}")
+            return
+        self.set_status(f"Opened in {conv.tool_id}")
 
     def _rename_selected(self) -> None:
         conv = self._current()
