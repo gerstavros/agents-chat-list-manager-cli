@@ -1,0 +1,171 @@
+"""Open a conversation in the tool that owns it.
+
+CLI/TUI agents are launched in a new terminal window, in the conversation's
+workspace directory; Zed is opened via its ``zed://agent/thread/<id>`` URL.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from .models import ConversationMeta
+
+_CLI_COMMANDS = {
+    "claude_code": ("claude", "--resume"),
+    "codex": ("codex", "resume"),
+    "qwen_code": ("qwen", "--resume"),
+    "codewhale_tui": ("codewhale", "resume"),
+    "opencode": ("opencode", "--session"),
+}
+
+
+def zed_thread_url(session_id: str) -> str:
+    return f"zed://agent/thread/{session_id}"
+
+
+def agent_command(meta: ConversationMeta) -> list[str]:
+    """Argv used to resume a CLI/TUI conversation in its own agent."""
+    prefix = _CLI_COMMANDS.get(meta.tool_id)
+    if prefix is None:
+        raise ValueError(f"opening in agent is not supported for {meta.tool_id}")
+    return [*prefix, meta.session_id]
+
+
+def _spawn(argv: list[str], cwd: Path | None = None) -> None:
+    try:
+        subprocess.Popen(
+            argv,
+            cwd=str(cwd) if cwd is not None else None,
+            start_new_session=(os.name == "posix"),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        raise OSError(str(exc)) from exc
+
+
+def _working_dir(meta: ConversationMeta) -> Path:
+    if meta.project_path:
+        candidate = Path(meta.project_path).expanduser()
+        if candidate.is_dir():
+            return candidate
+    return Path.home()
+
+
+def _terminal_argv(name: str, cwd: Path, argv: list[str]) -> list[str]:
+    if name == "konsole":
+        return ["konsole", "--workdir", str(cwd), "-e", *argv]
+    if name == "gnome-terminal":
+        return ["gnome-terminal", f"--working-directory={cwd}", "--", *argv]
+    if name == "kgx":
+        return ["kgx", f"--working-directory={cwd}", "--", *argv]
+    if name == "xfce4-terminal":
+        return ["xfce4-terminal", f"--working-directory={cwd}", "-x", *argv]
+    if name == "alacritty":
+        return ["alacritty", "--working-directory", str(cwd), "-e", *argv]
+    if name == "kitty":
+        return ["kitty", "--directory", str(cwd), *argv]
+    if name == "wezterm":
+        return ["wezterm", "start", "--cwd", str(cwd), "--", *argv]
+    if name == "foot":
+        return ["foot", f"--working-directory={cwd}", *argv]
+    # xterm & misc wrappers have no working-directory flag.
+    return [
+        name,
+        "-e",
+        "sh",
+        "-c",
+        'cd "$1" && shift && exec "$@"',
+        "sh",
+        str(cwd),
+        *argv,
+    ]
+
+
+def _launch_in_terminal(cwd: Path, argv: list[str]) -> None:
+    if sys.platform == "darwin":
+        osascript = shutil.which("osascript")
+        if osascript is None:
+            raise OSError("osascript not found; cannot open Terminal")
+        script = f"cd {shlex.quote(str(cwd))} && exec {shlex.join(argv)}"
+        escaped = script.replace("\\", "\\\\").replace('"', '\\"')
+        _spawn(
+            [
+                osascript,
+                "-e",
+                f'tell application "Terminal" to do script "{escaped}"',
+                "-e",
+                'tell application "Terminal" to activate',
+            ]
+        )
+        return
+    if sys.platform == "win32":
+        _spawn(["cmd", "/c", "start", "cmd", "/k", *argv], cwd=cwd)
+        return
+
+    order = [
+        "konsole",
+        "gnome-terminal",
+        "kgx",
+        "xfce4-terminal",
+        "alacritty",
+        "kitty",
+        "wezterm",
+        "foot",
+        "xterm",
+        "x-terminal-emulator",
+    ]
+    for name in order:
+        exe = shutil.which(name)
+        if exe is None:
+            continue
+        cmd = _terminal_argv(name, cwd, argv)
+        cmd[0] = exe
+        _spawn(cmd, cwd=cwd)
+        return
+    raise OSError(
+        "No terminal emulator found (install one of: "
+        "konsole, gnome-terminal, xfce4-terminal, alacritty, kitty, wezterm, foot, xterm)"
+    )
+
+
+def _open_zed_thread(session_id: str) -> None:
+    url = zed_thread_url(session_id)
+    if sys.platform == "win32":
+        try:
+            os.startfile(url)  # type: ignore[attr-defined]
+        except OSError as exc:
+            raise OSError(str(exc)) from exc
+        return
+    if sys.platform == "darwin":
+        opener = shutil.which("open")
+        _spawn([opener or "open", url])
+        return
+    opener = shutil.which("xdg-open")
+    if opener is not None:
+        _spawn([opener, url])
+        return
+    for candidate in ("zed", "zeditor"):
+        exe = shutil.which(candidate)
+        if exe is not None:
+            _spawn([exe, url])
+            return
+    raise OSError("xdg-open (or zed/zeditor) not found; cannot open Zed thread")
+
+
+def open_conversation(meta: ConversationMeta) -> None:
+    """Open the given conversation in its owning agent (terminal or GUI)."""
+    if meta.tool_id == "zed":
+        _open_zed_thread(meta.session_id)
+        return
+    argv = agent_command(meta)
+    exe = shutil.which(argv[0])
+    if exe is None:
+        raise OSError(f"command not found in PATH: {argv[0]}")
+    _launch_in_terminal(_working_dir(meta), [exe, *argv[1:]])
