@@ -36,11 +36,41 @@ def agent_command(meta: ConversationMeta) -> list[str]:
     return [*prefix, meta.session_id]
 
 
+def _child_env() -> dict[str, str]:
+    """Environment for a spawned app, stripped of PyInstaller's runtime hooks.
+
+    A frozen PyInstaller app exports LD_LIBRARY_PATH/TCL_LIBRARY/TK_LIBRARY and
+    _PYI_* pointing into its temporary _MEI bundle. Passing those to an
+    external GUI app (e.g. konsole) makes it load the bundle's old Qt/libs and
+    fail silently, so the terminal window never appears. Restore the saved
+    *_ORIG values when present, otherwise drop them.
+    """
+    env = dict(os.environ)
+    for var in (
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+        "TCL_LIBRARY",
+        "TK_LIBRARY",
+        "PYTHONHOME",
+        "PYTHONPATH",
+    ):
+        orig_key = f"{var}_ORIG"
+        if orig_key in env:
+            env[var] = env.pop(orig_key)
+        else:
+            env.pop(var, None)
+    for key in list(env):
+        if key.startswith("_PYI") or key.startswith("PYINSTALLER"):
+            env.pop(key, None)
+    return env
+
+
 def _spawn(argv: list[str], cwd: Path | None = None) -> None:
     try:
         subprocess.Popen(
             argv,
             cwd=str(cwd) if cwd is not None else None,
+            env=_child_env(),
             start_new_session=(os.name == "posix"),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,

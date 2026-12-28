@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from core.launcher import agent_command, zed_thread_url
+from core.launcher import _child_env, agent_command, zed_thread_url
 from core.models import ConversationMeta
 
 
@@ -41,6 +43,43 @@ class LauncherCommandsTest(unittest.TestCase):
     def test_unknown_tool_is_rejected(self):
         with self.assertRaises(ValueError):
             agent_command(_meta("unknown"))
+
+    def test_child_env_strips_pyinstaller_bundle_variables(self):
+        fake = {
+            "PATH": "/usr/bin",
+            "LD_LIBRARY_PATH": "/tmp/_MEI123",
+            "TCL_LIBRARY": "/tmp/_MEI123/_tcl_data",
+            "TK_LIBRARY": "/tmp/_MEI123/_tk_data",
+            "_PYI_APPLICATION_HOME_DIR": "/tmp/_MEI123",
+            "_PYI_ARCHIVE_FILE": "/x/app",
+            "PYINSTALLER_RESET_ENVIRONMENT": "1",
+            "PYTHONPATH": "/weird",
+            "HOME": "/home/user",
+        }
+        with mock.patch.dict(os.environ, fake, clear=True):
+            env = _child_env()
+        self.assertEqual(env.get("PATH"), "/usr/bin")
+        self.assertEqual(env.get("HOME"), "/home/user")
+        for key in (
+            "LD_LIBRARY_PATH",
+            "TCL_LIBRARY",
+            "TK_LIBRARY",
+            "_PYI_APPLICATION_HOME_DIR",
+            "_PYI_ARCHIVE_FILE",
+            "PYINSTALLER_RESET_ENVIRONMENT",
+            "PYTHONPATH",
+        ):
+            self.assertNotIn(key, env)
+
+    def test_child_env_restores_original_library_path_when_present(self):
+        fake = {
+            "LD_LIBRARY_PATH": "/tmp/_MEI123",
+            "LD_LIBRARY_PATH_ORIG": "/opt/lib",
+        }
+        with mock.patch.dict(os.environ, fake, clear=True):
+            env = _child_env()
+        self.assertEqual(env.get("LD_LIBRARY_PATH"), "/opt/lib")
+        self.assertNotIn("LD_LIBRARY_PATH_ORIG", env)
 
 
 if __name__ == "__main__":
