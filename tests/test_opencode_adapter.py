@@ -21,6 +21,11 @@ CREATE TABLE project (
     time_updated INTEGER NOT NULL,
     sandboxes TEXT NOT NULL
 );
+CREATE TABLE event_sequence (
+    aggregate_id TEXT PRIMARY KEY,
+    seq INTEGER NOT NULL,
+    owner_id TEXT
+);
 CREATE TABLE session (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -284,12 +289,16 @@ class OpenCodeAdapterTest(unittest.TestCase):
             project_row = conn.execute(
                 "SELECT id FROM project WHERE worktree = ?", ("/tmp/imported-project",)
             ).fetchone()
+            seq_row = conn.execute(
+                "SELECT seq FROM event_sequence WHERE aggregate_id = ?", (meta.session_id,)
+            ).fetchone()
         finally:
             conn.close()
         self.assertEqual(session_row[0], "Copied to opencode")
         self.assertEqual(session_row[1], project_row[0])
         self.assertEqual(message_count, 2)
         self.assertEqual(part_count, 2)
+        self.assertEqual(seq_row[0], 2)
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +319,11 @@ CREATE TABLE project (
     time_created INTEGER NOT NULL,
     time_updated INTEGER NOT NULL,
     sandboxes TEXT NOT NULL
+);
+CREATE TABLE event_sequence (
+    aggregate_id TEXT PRIMARY KEY,
+    seq INTEGER NOT NULL,
+    owner_id TEXT
 );
 CREATE TABLE session (
     id TEXT PRIMARY KEY,
@@ -560,6 +574,9 @@ class OpenCodeV2AdapterTest(unittest.TestCase):
             project_row = conn.execute(
                 "SELECT id FROM project WHERE worktree = ?", ("/tmp/imported-v2-project",)
             ).fetchone()
+            seq_row = conn.execute(
+                "SELECT seq FROM event_sequence WHERE aggregate_id = ?", (meta.session_id,)
+            ).fetchone()
         finally:
             conn.close()
         self.assertEqual(v2_row[0], "Copied to opencode v2")
@@ -567,6 +584,7 @@ class OpenCodeV2AdapterTest(unittest.TestCase):
         self.assertEqual(v2_row[1], project_row[0])
         self.assertEqual(v1_row[1], project_row[0])
         self.assertEqual(msg_rows, [("user", 1), ("assistant", 2)])
+        self.assertEqual(seq_row[0], 2)
 
     def test_import_missing_database_raises_oserror(self):
         empty_dir = Path(tempfile.mkdtemp())

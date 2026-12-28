@@ -534,12 +534,23 @@ class OpenCodeAdapter(ToolAdapter):
                     raise OSError(f"no opencode session tables in {db_path}")
                 version_row = None
                 if use_v2 and "version" in self._columns(conn, _V2_SESSION_TABLE):
+                    order = (
+                        " ORDER BY time_updated DESC"
+                        if "time_updated" in self._columns(conn, _V2_SESSION_TABLE)
+                        else ""
+                    )
                     version_row = conn.execute(
-                        f"SELECT version FROM {_V2_SESSION_TABLE} WHERE version IS NOT NULL LIMIT 1"
+                        f"SELECT version FROM {_V2_SESSION_TABLE}"
+                        f" WHERE version IS NOT NULL{order} LIMIT 1"
                     ).fetchone()
                 if version_row is None and use_v1 and "version" in self._columns(conn, "session"):
+                    order = (
+                        " ORDER BY time_updated DESC"
+                        if "time_updated" in self._columns(conn, "session")
+                        else ""
+                    )
                     version_row = conn.execute(
-                        "SELECT version FROM session WHERE version IS NOT NULL LIMIT 1"
+                        f"SELECT version FROM session WHERE version IS NOT NULL{order} LIMIT 1"
                     ).fetchone()
                 version = version_row[0] if version_row else "2.5.1"
 
@@ -689,6 +700,18 @@ class OpenCodeAdapter(ToolAdapter):
                                     ),
                                 },
                             )
+
+                # opencode allocates the next session_message.seq from its
+                # event_sequence table, not from MAX(session_message.seq).
+                # Without this row its next write starts at 1 and collides
+                # with the imported messages (UNIQUE session_id, seq), which
+                # makes new messages/assistant runs hang.
+                if "event_sequence" in tables:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO event_sequence (aggregate_id, seq, owner_id)"
+                        " VALUES (?, ?, NULL)",
+                        (session_id, len(draft.messages)),
+                    )
         except sqlite3.Error as exc:
             logger.warning("Could not update opencode database %s", db_path)
             raise OSError(str(exc)) from exc
