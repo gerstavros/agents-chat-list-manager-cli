@@ -30,6 +30,7 @@ chatlistctl list [--tool ID] [--search TEXT] [--days N] [--sort updated|title|me
 chatlistctl show <id> [--raw] [--tail N]
 chatlistctl export <id> -o out.md [--format markdown|text]
 chatlistctl rename <id> "New title"
+chatlistctl open <id>
 chatlistctl convert <id> --to <tool_id> [--title "New title"]
 chatlistctl delete <id> [-y]
 chatlistctl paths
@@ -47,6 +48,7 @@ dependency), for browsing over SSH without memorizing session IDs:
 | `↑`/`↓` or `j`/`k` | move selection |
 | `PgUp`/`PgDn`, `Home`/`End` | jump by page / to start / to end |
 | `Enter` | view the selected conversation's transcript |
+| `o` | open the selected conversation in its own agent (terminal or Zed) |
 | `n` | rename the selected conversation (prompts for a new title) |
 | `c` | copy the selected conversation to another agent (preserves workspace) |
 | `d` | delete the selected conversation (asks `[y/N]` first) |
@@ -94,6 +96,9 @@ scp server:/tmp/session.md .
 
 # Rename a session (writes the title where the owning tool stores it)
 chatlistctl rename a47fcaa7 "Investigate the crash on boot"
+
+# Open a session in its own agent (new terminal in its workspace, or Zed thread URL)
+chatlistctl open a47fcaa7
 
 # Copy a session to another agent (native storage, workspace folder preserved)
 chatlistctl convert a47fcaa7 --to opencode
