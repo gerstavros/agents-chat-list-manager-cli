@@ -11,6 +11,7 @@ from pathlib import Path
 from core.claude_settings import ensure_claude_cleanup_period
 from core.config import AppConfig
 from core.export import export_conversation
+from core.launcher import open_conversation
 from core.models import ConversationMeta
 from core.registry import build_adapters, get_adapter_classes
 from core.service import ConversationService
@@ -184,6 +185,17 @@ def cmd_rename(args, service: ConversationService) -> int:
     return 0
 
 
+def cmd_open(args, service: ConversationService) -> int:
+    meta = resolve_conversation(service, args.id)
+    try:
+        open_conversation(meta)
+    except (OSError, ValueError) as exc:
+        print(f"error: could not open: {exc}", file=sys.stderr)
+        return 1
+    print(f"opened {meta.iid} in {meta.tool_id}")
+    return 0
+
+
 def cmd_convert(args, service: ConversationService) -> int:
     meta = resolve_conversation(service, args.id)
     try:
@@ -275,6 +287,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_rename.add_argument("new_title", help="new conversation title")
     add_override_args(p_rename)
 
+    p_open = sub.add_parser("open", help="open the conversation in its own agent (terminal or Zed)")
+    p_open.add_argument("id", help="session id, id prefix, or tool_id:session_id")
+    add_override_args(p_open)
+
     p_convert = sub.add_parser(
         "convert",
         help="copy a conversation to another agent (preserves workspace folder)",
@@ -347,6 +363,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_delete(args, service)
     if args.command == "rename":
         return cmd_rename(args, service)
+    if args.command == "open":
+        return cmd_open(args, service)
     if args.command in ("convert", "copy"):
         return cmd_convert(args, service)
     if args.command == "paths":
