@@ -11,7 +11,7 @@ from pathlib import Path
 from core.claude_settings import ensure_claude_cleanup_period
 from core.config import AppConfig
 from core.export import export_conversation
-from core.launcher import open_conversation
+from core.launcher import is_interactive_tty, open_conversation, run_conversation
 from core.models import ConversationMeta
 from core.registry import build_adapters, get_adapter_classes
 from core.service import ConversationService
@@ -188,6 +188,8 @@ def cmd_rename(args, service: ConversationService) -> int:
 def cmd_open(args, service: ConversationService) -> int:
     meta = resolve_conversation(service, args.id)
     try:
+        if meta.tool_id != "zed" and not args.new_terminal and is_interactive_tty():
+            return run_conversation(meta)
         open_conversation(meta)
     except (OSError, ValueError) as exc:
         print(f"error: could not open: {exc}", file=sys.stderr)
@@ -287,8 +289,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_rename.add_argument("new_title", help="new conversation title")
     add_override_args(p_rename)
 
-    p_open = sub.add_parser("open", help="open the conversation in its own agent (terminal or Zed)")
+    p_open = sub.add_parser(
+        "open",
+        help="open the conversation in its own agent (current terminal when interactive, or a new terminal/Zed)",
+    )
     p_open.add_argument("id", help="session id, id prefix, or tool_id:session_id")
+    p_open.add_argument(
+        "--new-terminal",
+        action="store_true",
+        help="always spawn a new terminal window instead of running in the current terminal",
+    )
     add_override_args(p_open)
 
     p_convert = sub.add_parser(
