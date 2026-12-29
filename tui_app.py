@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from core.export import export_conversation
-from core.launcher import open_conversation
+from core.launcher import is_interactive_tty, open_conversation, run_conversation
 from core.models import ConversationMeta, Message
 from core.service import ConversationService
 
@@ -216,6 +216,27 @@ class TuiApp:
     def _open_selected(self) -> None:
         conv = self._current()
         if conv is None:
+            return
+        if conv.tool_id != "zed" and is_interactive_tty():
+            try:
+                curses.def_prog_mode()
+                curses.endwin()
+                try:
+                    rc = run_conversation(conv)
+                finally:
+                    curses.reset_prog_mode()
+                    try:
+                        curses.curs_set(0)
+                    except curses.error:
+                        pass
+                    self.stdscr.keypad(True)
+                self.set_status("Ready." if rc == 0 else f"Agent exited with code {rc}")
+            except (OSError, ValueError) as exc:
+                try:
+                    curses.reset_prog_mode()
+                except curses.error:
+                    pass
+                self.set_status(f"Open failed: {exc}")
             return
         try:
             open_conversation(conv)
