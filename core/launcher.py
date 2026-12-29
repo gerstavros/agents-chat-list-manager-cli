@@ -88,34 +88,37 @@ def _working_dir(meta: ConversationMeta) -> Path:
     return Path.home()
 
 
+def _shell_script(cwd: Path, argv: list[str]) -> str:
+    """Single shell argument holding cd + exec + full argv.
+
+    Passing the agent's flags (e.g. ``--session <id>``) as separate argv items
+    after konsole's ``-e`` makes konsole's option parser swallow/derail on
+    them (the window appears to hang with no child process). Embedding the
+    whole command in one ``sh -c`` script argument avoids that completely.
+    """
+    return f"cd {shlex.quote(str(cwd))} && exec {shlex.join(argv)}"
+
+
 def _terminal_argv(name: str, cwd: Path, argv: list[str]) -> list[str]:
+    script = _shell_script(cwd, argv)
     if name == "konsole":
-        return ["konsole", "--workdir", str(cwd), "-e", *argv]
+        return ["konsole", "--workdir", str(cwd), "-e", "sh", "-c", script]
     if name == "gnome-terminal":
-        return ["gnome-terminal", f"--working-directory={cwd}", "--", *argv]
+        return ["gnome-terminal", f"--working-directory={cwd}", "--", "sh", "-c", script]
     if name == "kgx":
-        return ["kgx", f"--working-directory={cwd}", "--", *argv]
+        return ["kgx", f"--working-directory={cwd}", "--", "sh", "-c", script]
     if name == "xfce4-terminal":
-        return ["xfce4-terminal", f"--working-directory={cwd}", "-x", *argv]
+        return ["xfce4-terminal", f"--working-directory={cwd}", "-x", "sh", "-c", script]
     if name == "alacritty":
-        return ["alacritty", "--working-directory", str(cwd), "-e", *argv]
+        return ["alacritty", "--working-directory", str(cwd), "-e", "sh", "-c", script]
     if name == "kitty":
-        return ["kitty", "--directory", str(cwd), *argv]
+        return ["kitty", "--directory", str(cwd), "sh", "-c", script]
     if name == "wezterm":
-        return ["wezterm", "start", "--cwd", str(cwd), "--", *argv]
+        return ["wezterm", "start", "--cwd", str(cwd), "--", "sh", "-c", script]
     if name == "foot":
-        return ["foot", f"--working-directory={cwd}", *argv]
-    # xterm & misc wrappers have no working-directory flag.
-    return [
-        name,
-        "-e",
-        "sh",
-        "-c",
-        'cd "$1" && shift && exec "$@"',
-        "sh",
-        str(cwd),
-        *argv,
-    ]
+        return ["foot", f"--working-directory={cwd}", "sh", "-c", script]
+    # xterm & misc wrappers have no working-directory flag; the script cd's.
+    return [name, "-e", "sh", "-c", script]
 
 
 def _launch_in_terminal(cwd: Path, argv: list[str]) -> None:

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from core.launcher import _child_env, agent_command, zed_thread_url
+from core.launcher import _child_env, _shell_script, _terminal_argv, agent_command, zed_thread_url
 from core.models import ConversationMeta
 
 
@@ -80,6 +80,18 @@ class LauncherCommandsTest(unittest.TestCase):
             env = _child_env()
         self.assertEqual(env.get("LD_LIBRARY_PATH"), "/opt/lib")
         self.assertNotIn("LD_LIBRARY_PATH_ORIG", env)
+
+    def test_terminal_command_embeds_tool_flags_in_one_shell_script_arg(self):
+        cwd = Path("/tmp/ws with space")
+        argv = ["/usr/bin/opencode", "--session", "ses_123"]
+        script = _shell_script(cwd, argv)
+        self.assertIn("cd '/tmp/ws with space' && exec /usr/bin/opencode --session ses_123", script)
+        cmd = _terminal_argv("konsole", cwd, argv)
+        self.assertEqual(cmd[:6], ["konsole", "--workdir", str(cwd), "-e", "sh", "-c"])
+        self.assertEqual(cmd[6], script)
+        # no separate '--session' argv item that konsole's parser could see
+        self.assertNotIn("--session", cmd)
+        self.assertNotIn("ses_123", cmd)
 
 
 if __name__ == "__main__":
