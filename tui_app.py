@@ -100,7 +100,7 @@ class TuiApp:
             self.stdscr.refresh()
             return
 
-        title = " chatlistctl — j/k or arrows: move  Enter: view  o: open  n: rename  c: copy  d: delete  /: search  t: tool  e: export  r: refresh  q: quit "
+        title = " AI Agents Chat List Manager — j/k or arrows: move  Enter: view  o: open  n: rename  c: copy  d: delete  /: search  t: tool  e: export  r: refresh  q: quit "
         _safe_addstr(self.stdscr, 0, 0, title.ljust(max_x), curses.color_pair(2) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD)
 
         header = f"{'TOOL':<13} {'UPDATED':<17} {'MSGS':>5}  {'TITLE':<30} PROJECT"

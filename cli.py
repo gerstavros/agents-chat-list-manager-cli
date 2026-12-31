@@ -17,6 +17,7 @@ from core.registry import build_adapters, get_adapter_classes
 from core.service import ConversationService
 
 PROG = "chatlistctl"
+APP_TITLE = "AI Agents Chat List Manager"
 
 
 def build_service(config: AppConfig, overrides: dict[str, str | None]) -> ConversationService:
@@ -247,7 +248,10 @@ def cmd_config_reset_path(args, config: AppConfig) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog=PROG, description="Manage Claude Code / Codex / Qwen Code / codewhale-tui / opencode / Zed conversations from the terminal.")
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description=f"{APP_TITLE} — manage Claude Code / Codex / Qwen Code / codewhale-tui / opencode / Zed conversations from the terminal.",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_override_args(p):

@@ -1,4 +1,4 @@
-# Agents Chat List Manager (CLI)
+# AI Agents Chat List Manager (CLI)
 
 A terminal / SSH-friendly app for managing Claude Code, Codex, Qwen Code, codewhale-tui, opencode, and Zed agent conversation history not only
 on your computer but also remotely on servers via ssh.
