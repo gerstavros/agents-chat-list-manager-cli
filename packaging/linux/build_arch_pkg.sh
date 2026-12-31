@@ -37,11 +37,16 @@ if command -v makepkg >/dev/null 2>&1; then
     (cd "$WORK" && PKGEXT=.pkg.tar.zst makepkg -f --nodeps --noconfirm >/dev/null)
     cp "$WORK"/*.pkg.tar.zst "$OUT/"
 elif command -v docker >/dev/null 2>&1; then
-    docker run --rm -v "$WORK:/build" -w /build archlinux:latest bash -c '
+    HOST_UID="$(id -u)"
+    HOST_GID="$(id -g)"
+    docker run --rm \
+        -e HOST_UID="$HOST_UID" -e HOST_GID="$HOST_GID" \
+        -v "$WORK:/build" -w /build archlinux:latest bash -c '
         set -e
         pacman -Syu --noconfirm --needed base-devel zstd shadow >/dev/null
-        useradd -m builder
-        chown -R builder /build
+        groupadd -g "$HOST_GID" hostuser 2>/dev/null || true
+        useradd -m -u "$HOST_UID" -g "$HOST_GID" builder
+        chown -R "$HOST_UID:$HOST_GID" /build
         su builder -c "cd /build && PKGEXT=.pkg.tar.zst makepkg -f --nodeps --noconfirm" >/dev/null
     '
     cp "$WORK"/*.pkg.tar.zst "$OUT/"
