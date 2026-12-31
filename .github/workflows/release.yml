@@ -27,7 +27,7 @@ jobs:
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           else
-            echo "VERSION=0.0.0-dev" >> "$GITHUB_ENV"
+            echo "VERSION=0.0.0" >> "$GITHUB_ENV"
           fi
       - name: Build Linux packages (deb, rpm, Arch, AUR)
         run: bash packaging/linux/build_packages.sh "$VERSION"
