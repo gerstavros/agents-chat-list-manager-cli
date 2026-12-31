@@ -1,0 +1,18 @@
+# Maintainer: GerStavros <noreply@gerstavros.com>
+pkgname=agents-chat-list-manager-cli-bin
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc="AI Agents Chat List Manager (CLI/TUI) - manage AI coding agent conversations from the terminal"
+arch=('x86_64')
+url="https://github.com/gerstavros/agents-chat-list-manager-cli"
+license=('custom')
+depends=('zstd')
+provides=('agents-chat-list-manager-cli')
+conflicts=('agents-chat-list-manager-cli')
+options=('!strip')
+source_x86_64=("@SOURCE_URL@")
+sha256sums_x86_64=('@SHA256@')
+
+package() {
+    install -Dm755 "${srcdir}/chatlistctl" "${pkgdir}/usr/bin/chatlistctl"
+}
