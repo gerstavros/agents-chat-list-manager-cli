@@ -84,6 +84,7 @@ jobs:
           merge-multiple: true
       - name: Create checksums
         run: |
+          cp LICENSE artifacts/LICENSE
           cd artifacts
           sha256sum * > SHA256SUMS
           ls -lh

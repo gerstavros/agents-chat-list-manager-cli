@@ -1,18 +1,20 @@
-# Maintainer: GerStavros <noreply@gerstavros.com>
+# Maintainer: GerStavros <contact@gerstavros.com>
 pkgname=agents-chat-list-manager-cli-bin
 pkgver=@PKGVER@
 pkgrel=1
-pkgdesc="AI Agents Chat List Manager (CLI/TUI) - manage AI coding agent conversations from the terminal"
+pkgdesc="CLI/TUI to browse, search, rename and export AI coding agent conversations"
 arch=('x86_64')
 url="https://github.com/gerstavros/agents-chat-list-manager-cli"
-license=('custom')
+license=('GPL-3.0-or-later')
 depends=('zstd')
 provides=('agents-chat-list-manager-cli')
 conflicts=('agents-chat-list-manager-cli')
 options=('!strip')
-source_x86_64=("@SOURCE_URL@")
-sha256sums_x86_64=('@SHA256@')
+source_x86_64=("chatlistctl-${pkgver}::@SOURCE_URL@"
+               "GPL-3.0-or-later.txt")
+sha256sums_x86_64=('@SHA256@' '@LICENSE_SHA256@')
 
 package() {
-    install -Dm755 "${srcdir}/chatlistctl" "${pkgdir}/usr/bin/chatlistctl"
+    install -Dm755 "${srcdir}/chatlistctl-${pkgver}" "${pkgdir}/usr/bin/chatlistctl"
+    install -Dm644 "${srcdir}/GPL-3.0-or-later.txt" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

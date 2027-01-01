@@ -167,3 +167,8 @@ byte-identical and the test suites match apart from the `app.`/`core.` import
 prefix (it skips itself in a standalone clone). Run `./sync-shared.sh` from the
 parent `agents-chat-manager/` directory to copy GUI changes into `core/` and
 `tests/` and verify both suites.
+
+## License
+
+Licensed under the GNU General Public License v3.0 or later
+(`GPL-3.0-or-later`). See [LICENSE](LICENSE) for the full license text.

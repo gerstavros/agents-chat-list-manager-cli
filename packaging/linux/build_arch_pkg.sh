@@ -13,23 +13,25 @@ mkdir -p "$OUT"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cp "$BIN_SRC" "$WORK/$BIN"
+cp "LICENSE" "$WORK/LICENSE"
 cat > "$WORK/PKGBUILD" <<EOF
 pkgname=${PKG}-bin
 pkgver=${VERSION}
 pkgrel=1
-pkgdesc="AI Agents Chat List Manager (CLI/TUI) - manage AI coding agent conversations from the terminal"
+pkgdesc="CLI/TUI to browse, search, rename and export AI coding agent conversations"
 arch=('x86_64')
 url="https://github.com/gerstavros/${PKG}"
-license=('custom')
+license=('GPL-3.0-or-later')
 depends=('zstd')
 provides=('${PKG}')
 conflicts=('${PKG}')
 options=('!strip')
-source_x86_64=('${BIN}')
-sha256sums_x86_64=('SKIP')
+source_x86_64=('${BIN}' 'LICENSE')
+sha256sums_x86_64=('SKIP' 'SKIP')
 
 package() {
     install -Dm755 "\${srcdir}/${BIN}" "\${pkgdir}/usr/bin/${BIN}"
+    install -Dm644 "\${srcdir}/LICENSE" "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
 }
 EOF
 
